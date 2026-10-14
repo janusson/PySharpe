@@ -144,6 +144,36 @@ def test_apply_fx_conversion_excludes_rows_with_no_fx_data(
     assert adjusted.loc[pd.Timestamp("2023-01-02"), "USD_ASSET"] == pytest.approx(135.0)
 
 
+def test_apply_fx_conversion_excludes_rows_after_fx_coverage(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A stale final FX rate must not be projected into later price dates."""
+    import yfinance as yf
+
+    mock_ticker = MagicMock()
+    mock_ticker.info = {"currency": "USD"}
+    monkeypatch.setattr(yf, "Ticker", lambda _: mock_ticker)
+
+    mock_fetcher = MagicMock()
+    mock_fetcher.fetch_history.return_value = pd.DataFrame(
+        {"Close": [1.35, 1.36]},
+        index=pd.to_datetime(["2023-01-01", "2023-01-02"]),
+    )
+
+    prices = pd.DataFrame(
+        {"USD_ASSET": [100.0, 100.0, 100.0]},
+        index=pd.to_datetime(["2023-01-01", "2023-01-02", "2023-01-03"]),
+    )
+
+    adjusted = apply_fx_conversion(prices, base_currency="CAD", fetcher=mock_fetcher)
+
+    expected = pd.DataFrame(
+        {"USD_ASSET": [135.0, 136.0]},
+        index=pd.to_datetime(["2023-01-01", "2023-01-02"]),
+    )
+    pd.testing.assert_frame_equal(adjusted, expected)
+
+
 def test_apply_fx_conversion_trims_to_common_fx_window(monkeypatch: pytest.MonkeyPatch):
     """When two foreign tickers have different FX start dates, the output is trimmed
     to the latest common start — ensuring no row uses a bfilled rate for any ticker."""

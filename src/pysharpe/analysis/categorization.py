@@ -15,6 +15,14 @@ from pysharpe.config import get_settings
 logger = logging.getLogger(__name__)
 
 
+def _ffill_within_observed_range(frame: pd.DataFrame) -> pd.DataFrame:
+    """Fill interior gaps without extrapolating before or after observations."""
+
+    observed = frame.notna()
+    in_range = observed.cummax() & observed.iloc[::-1].cummax().iloc[::-1]
+    return frame.ffill().where(in_range)
+
+
 @dataclass(frozen=True)
 class CategoryAggregation:
     """Result of collapsing individual tickers into category proxies.
@@ -106,7 +114,7 @@ def apply_category_mapping(
     frame = prices.copy()
     frame = frame.sort_index()
     frame = frame.apply(pd.to_numeric, errors="coerce")
-    frame = frame.ffill()
+    frame = _ffill_within_observed_range(frame)
 
     column_order: list[str] = []
     category_labels: list[str] = []
@@ -134,15 +142,10 @@ def apply_category_mapping(
 
     frame = frame.loc[:, column_order]
 
-    # Use bfill to find the first valid observation for each asset to use as baseline
-    baseline = frame.bfill().iloc[0].replace(0, pd.NA)
-    normalised = frame.divide(baseline)
-    normalised = normalised.ffill()
-    # Replace the initial valid observation with 1.0 (to match the behavior when there were no NaNs)
-    for col in normalised.columns:
-        first_valid = normalised[col].first_valid_index()
-        if first_valid is not None:
-            normalised.loc[first_valid, col] = 1.0
+    baseline = frame.apply(
+        lambda column: column.dropna().iloc[0] if column.notna().any() else float("nan")
+    ).replace(0, pd.NA)
+    normalised = _ffill_within_observed_range(frame.divide(baseline))
 
     ordered_categories = list(dict.fromkeys(category_labels))
     category_index = pd.Index(category_labels, name="Category")

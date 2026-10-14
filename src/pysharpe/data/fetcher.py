@@ -102,32 +102,44 @@ def apply_fx_conversion(
         fx_idx = fx_series.index
         if isinstance(fx_idx, pd.DatetimeIndex) and fx_idx.tz is not None:
             fx_series.index = fx_idx.tz_localize(None)
+        fx_series = fx_series.sort_index()
+        valid_fx = fx_series.dropna()
 
-        # Ensure prices index is also naive if it has timezones
-        prices_index = prices.index
-        if isinstance(prices_index, pd.DatetimeIndex) and prices_index.tz is not None:
+        # Prices and FX observations are date-indexed time series.
+        prices_index = pd.DatetimeIndex(prices.index)
+        if prices_index.tz is not None:
             prices_index = prices_index.tz_localize(None)
 
         aligned_fx = fx_series.reindex(prices_index).ffill()
+        if valid_fx.empty:
+            first_valid = last_valid = None
+        else:
+            valid_fx_index = pd.DatetimeIndex(valid_fx.index)
+            first_valid = valid_fx_index[0]
+            last_valid = valid_fx_index[-1]
+        uncovered = aligned_fx.isna().to_numpy(copy=True)
+        if first_valid is None or last_valid is None:
+            uncovered[:] = True
+        else:
+            # Forward-fill is valid for dates inside the observed FX window,
+            # but not before its first or after its last available observation.
+            uncovered |= (prices_index < first_valid) | (prices_index > last_valid)
 
-        leading_nan = aligned_fx.isna()
-        if leading_nan.any():
-            first_valid = aligned_fx.first_valid_index()
-            n = int(leading_nan.sum())
+        if uncovered.any():
             logger.warning(
-                "FX data for %s not available before %s; excluding %d row(s) "
-                "from price history to prevent lookahead bias.",
+                "FX data for %s does not cover %d price row(s) within the "
+                "observed range [%s, %s]; excluding them to prevent stale or "
+                "lookahead FX rates.",
                 fx_ticker,
+                int(uncovered.sum()),
                 first_valid,
-                n,
+                last_valid,
             )
-            # Use .values for positional alignment: prices_index may be tz-stripped
+            # Use positional alignment: prices_index may be timezone-stripped
             # but has the same length and row order as prices.index.
-            rows_to_exclude |= pd.Series(
-                leading_nan.values, index=prices.index, dtype=bool
-            )
+            rows_to_exclude |= pd.Series(uncovered, index=prices.index, dtype=bool)
 
-        adjusted_prices[ticker] = adjusted_prices[ticker] * aligned_fx
+        adjusted_prices[ticker] = adjusted_prices[ticker] * aligned_fx.mask(uncovered)
 
     if rows_to_exclude.any():
         adjusted_prices = adjusted_prices.loc[~rows_to_exclude]

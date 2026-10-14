@@ -69,15 +69,23 @@ def _deduplicate_columns(columns: Iterable[object]) -> pd.Index:
     return pd.Index(deduped)
 
 
+def _ffill_within_observed_range(frame: pd.DataFrame) -> pd.DataFrame:
+    """Fill interior price gaps without extrapolating outside observations."""
+
+    observed = frame.notna()
+    in_range = observed.cummax() & observed.iloc[::-1].cummax().iloc[::-1]
+    return frame.ffill().where(in_range)
+
+
 def _clean_numeric_frame(frame: pd.DataFrame) -> pd.DataFrame:
-    """Forward/backward fill numeric data and normalise labels."""
+    """Forward-fill interior numeric gaps and normalise labels."""
 
     if frame.empty:
         return frame
     cleaned = frame.dropna(how="all", axis=1)
     if cleaned.empty:
         return cleaned
-    cleaned = cleaned.ffill()
+    cleaned = _ffill_within_observed_range(cleaned)
     cleaned.columns = _deduplicate_columns(cleaned.columns)
     return cleaned
 
@@ -290,7 +298,7 @@ def load_prices(
                 combined = combined.loc[start_ts:]
             if end_ts is not None:
                 combined = combined.loc[:end_ts]
-            combined = combined.ffill()
+            combined = _ffill_within_observed_range(combined)
             if combined.empty:
                 raise RuntimeError(
                     "Cached price data does not cover the selected date range. "
@@ -375,7 +383,7 @@ def load_prices(
     if end_ts is not None:
         combined = combined.loc[:end_ts]
 
-    combined = combined.ffill()
+    combined = _ffill_within_observed_range(combined)
     if combined.empty:
         LOGGER.error(
             "Filtered price frame is empty after applying date range for tickers: %s",
