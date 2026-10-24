@@ -1,0 +1,50 @@
+/* Presentation only. Native Streamlit widgets retain keyboard and focus behavior. */
+:root { --ps-accent: #68d7bd; --ps-line: #2a3540; --ps-surface: #192129; }
+.stApp { background: #10171e; color: #e8eef3; }
+.stMain .block-container { max-width: 1480px; padding-top: 2.4rem; padding-bottom: 3rem; }
+[data-testid="stHeader"] { background: #10171e; }
+[data-testid="stSidebar"] { background: #192129; border-right: 1px solid #2a3540; }
+[data-testid="stSidebar"] > div:first-child { padding-top: 1.6rem; }
+[data-testid="stSidebar"] .stElementContainer { min-width: 0; }
+.ps-brand { display: flex; gap: 10px; align-items: center; font-size: 25px; font-weight: 650; letter-spacing: -1px; }
+.ps-brand-mark { display: inline-flex; justify-content: center; align-items: center; width: 29px; height: 29px; border-radius: 7px; color: #10171e; background: #68d7bd; font-size: 19px; }
+.ps-brand-caption { color: #a7b6c5; font-size: 12px; margin: 8px 0 26px; }
+.ps-eyebrow { color: #a7b6c5; font-size: 11px; letter-spacing: 1.25px; text-transform: uppercase; margin: 0 0 6px; }
+h1 { font-size: 30px !important; font-weight: 600 !important; letter-spacing: -.8px; padding-top: 0 !important; padding-bottom: 8px !important; }
+h2, h3 { letter-spacing: -.3px; }
+h3 { font-size: 18px !important; font-weight: 550 !important; }
+[data-testid="stCaptionContainer"] { color: #a7b6c5; }
+.st-key-ps_navigation [role="radiogroup"] { gap: 6px; align-items: stretch; }
+.st-key-ps_navigation [role="radiogroup"] label { padding: 11px 13px; border-radius: 7px; width: 100%; margin: 0; }
+.st-key-ps_navigation label:has(input:checked) { background: #243e38; color: #89e1cc; }
+.st-key-ps_navigation [role="radiogroup"] label p { font-size: 14px; }
+[data-testid="stMetric"] { background: #192129; border: 1px solid #2a3540; border-radius: 9px; padding: 18px; min-height: 118px; }
+[data-testid="stMetricLabel"] { color: #a7b6c5; font-size: 12px; white-space: normal; }
+[data-testid="stMetricValue"] { font-size: 26px; font-weight: 550; font-variant-numeric: tabular-nums; letter-spacing: -.6px; }
+[data-testid="stVerticalBlockBorderWrapper"] > div { border-color: #2a3540 !important; border-radius: 9px; }
+[data-testid="stVerticalBlockBorderWrapper"] { background: #192129; border-radius: 9px; }
+[data-testid="stVerticalBlock"][data-border="true"] { background: #192129; border-color: #2a3540; border-radius: 9px; }
+button[kind="primary"] { background: #68d7bd; color: #10231e; border-color: #68d7bd; font-weight: 550; }
+button[kind="primary"]:hover { background: #8ae4cf; color: #10231e; border-color: #8ae4cf; }
+button[kind="secondary"] { border-color: #34424f; border-radius: 6px; }
+.ps-chart-value { font-size: 26px; font-variant-numeric: tabular-nums; font-weight: 550; letter-spacing: -.5px; margin-top: 3px; }
+.ps-chart-value span { font-size: 12px; color: #a7b6c5; font-weight: 400; letter-spacing: 0; }
+.ps-allocation-row { display: grid; grid-template-columns: minmax(65px, 1fr) 2fr 52px; gap: 12px; align-items: center; font-size: 13px; padding: 7px 0; }
+.ps-allocation-row > span:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+.ps-track { background: #25313a; border-radius: 4px; height: 5px; overflow: hidden; }
+.ps-track > div { height: 100%; background: #68d7bd; border-radius: 4px; }
+.st-key-ps_performance_empty { padding: 12px 4px; }
+[data-testid="stDataFrame"] { border-radius: 7px; }
+[data-testid="stExpander"] { border-color: #2a3540; }
+@media (max-width: 900px) {
+  .stMain .block-container { padding-left: 1.2rem; padding-right: 1.2rem; }
+  [data-testid="stMetric"] { padding: 14px; }
+  [data-testid="stMetricValue"] { font-size: 23px; }
+}
+@media (max-width: 640px) {
+  .stMain .block-container { padding: 1.5rem 1rem 2rem; }
+  h1 { font-size: 27px !important; }
+  [data-testid="stMetric"] { min-height: 100px; }
+  .ps-chart-value span { display: block; }
+  button { min-height: 44px; }
+}
