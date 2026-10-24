@@ -9,25 +9,29 @@ import pandas as pd
 from pypfopt.risk_models import CovarianceShrinkage
 
 from pysharpe import metrics
+from pysharpe.analysis.harmonized import (
+    DEFAULT_RISK_FREE_RATE,
+    DEFAULT_SHRINKAGE_FLOOR,
+    apply_account_drag,
+)
 from pysharpe.optimization.expected_returns import shrinkage_expected_return
 from pysharpe.optimization.tax_location import (
     AccountType,
-    AssetLocationEngine,
     AssetTaxCharacteristics,
     TaxProfile,
 )
 
 WarningHandler = None  # retained for any external callers that import the name
 
-#: Risk-free rate used by the harmonized comparison pipeline.  Matches
-#: PyPortfolioOpt's ``portfolio_performance`` default so the optimized,
-#: custom-mix, and benchmark rows are directly comparable.
-DEFAULT_RISK_FREE_RATE: float = 0.02
-
-#: Bayes-Stein shrinkage floor used by ``optimise_from_prices``.  The
-#: comparison pipeline must use the same estimator so the rows are
-#: mathematically equivalent.
-DEFAULT_SHRINKAGE_FLOOR: float = 0.3
+__all__ = [
+    "AdjustedMetricResults",
+    "DEFAULT_RISK_FREE_RATE",
+    "DEFAULT_SHRINKAGE_FLOOR",
+    "MetricResults",
+    "compute_adjusted_metrics",
+    "compute_metrics",
+    "evaluate_adjusted_performance",
+]
 
 
 @dataclass
@@ -109,18 +113,13 @@ def _apply_account_drag(
     (no MER/tax information available), consistent with the optimizer's 1-D
     fallback.
     """
-    if tax_profile is None:
-        return mu.copy()
-    engine = AssetLocationEngine(tax_profile)
-    chars = asset_characteristics or {}
-    adjusted = mu.copy()
-    for ticker, ret in adjusted.items():
-        char = chars.get(ticker)
-        if char is not None:
-            adjusted[ticker] = engine.compute_tax_adjusted_return(
-                float(ret), char, account
-            )
-    return adjusted
+
+    return apply_account_drag(
+        mu,
+        tax_profile=tax_profile,
+        asset_characteristics=asset_characteristics,
+        account=account,
+    )
 
 
 def compute_adjusted_metrics(

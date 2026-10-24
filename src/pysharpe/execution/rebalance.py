@@ -8,7 +8,7 @@ import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Literal, cast
 
 import numpy as np
 import pandas as pd
@@ -18,6 +18,7 @@ from pysharpe.config import (
     get_settings,
     get_ticker_metadata,
 )
+from pysharpe.data.frames import latest_prices_from_frame
 from pysharpe.exceptions import (
     DataIngestionError,
     DataValidationError,
@@ -33,6 +34,7 @@ from .allocator import (
     allocate_contribution,
     score_opportunities,
 )
+from .holdings import parse_holdings_mapping
 
 logger = logging.getLogger(__name__)
 
@@ -163,6 +165,18 @@ def _rename_known_columns(frame: pd.DataFrame) -> pd.DataFrame:
     return frame.rename(columns=renamed)
 
 
+def rename_holdings_columns(frame: pd.DataFrame) -> pd.DataFrame:
+    """Public entry point to the canonical holdings column mapping.
+
+    Maps the broker-export aliases (see ``_TICKER_ALIASES`` and friends) onto
+    PySharpe's canonical ``ticker`` / ``current_value`` / ``shares`` / ``account``
+    names, so callers outside this module can reuse the same convention without
+    importing a private helper.
+    """
+
+    return _rename_known_columns(frame)
+
+
 def _coerce_non_negative(
     frame: pd.DataFrame,
     column: str,
@@ -245,6 +259,259 @@ def _prepare_ticker_frame(frame: pd.DataFrame) -> pd.DataFrame:
     return prepared
 
 
+def _read_artifact_csv(
+    path: Path,
+    *,
+    portfolio_name: str,
+    label: str,
+    empty_hint: str | None = None,
+    index_col: int | str | None = None,
+) -> pd.DataFrame:
+    """Read an optimisation artefact CSV, mapping read failures to domain errors.
+
+    Parameters
+    ----------
+    path : pathlib.Path
+        The artefact to read.
+    portfolio_name : str
+        Portfolio identifier used in the error messages.
+    label : str
+        Human-readable artefact name, e.g. ``"Weights file"``.  The
+        lower-cased form is used in the "unable to parse" and "cannot read"
+        messages.
+    empty_hint : str, optional
+        Extra guidance appended to the "is empty" message.
+    index_col : int or str, optional
+        Column to use as the index, forwarded to :func:`pandas.read_csv`.
+
+    Returns
+    -------
+    pandas.DataFrame
+        The parsed CSV.
+
+    Raises
+    ------
+    DataIngestionError
+        If the file is empty, unparseable, or unreadable.
+    """
+
+    try:
+        return pd.read_csv(path, index_col=index_col)
+    except pd.errors.EmptyDataError:
+        hint = f"\n{empty_hint}" if empty_hint else ""
+        raise DataIngestionError(
+            f"{label} for '{portfolio_name}' is empty: {path}{hint}"
+        ) from None
+    except pd.errors.ParserError as exc:
+        raise DataIngestionError(
+            f"Unable to parse {label.lower()} for '{portfolio_name}': {path}\n"
+            f"The file may be corrupted or use an unexpected format. "
+            f"Details: {exc}"
+        ) from exc
+    except (UnicodeDecodeError, OSError) as exc:
+        raise DataIngestionError(
+            f"Cannot read {label.lower()} for '{portfolio_name}': {path}\n"
+            f"Details: {exc}"
+        ) from exc
+
+
+def _apply_fx_fees(
+    allocations: pd.DataFrame,
+    execution_config: ExecutionConfig | None,
+    proxy_map: dict[str, dict[str, object]] | None,
+) -> None:
+    """Reduce non-CAD allocations by the configured FX conversion fee.
+
+    Foreign-currency purchases incur a broker FX conversion fee, so the
+    amount actually invested is the allocation net of that fee.  Allocations
+    that are already CAD-denominated are untouched.
+
+    Parameters
+    ----------
+    allocations :
+        Allocation frame with ``ticker`` and ``recommended_allocation``
+        columns.  Modified in place.
+    execution_config :
+        Execution settings.  When ``None`` or when ``fx_fee_bps`` is zero
+        the frame is left unchanged.
+    proxy_map :
+        Optional ticker metadata used to determine currency denomination.
+    """
+
+    if execution_config is None or execution_config.fx_fee_bps <= 0:
+        return
+
+    fee = execution_config.fx_fee_decimal
+    for idx, row in allocations.iterrows():
+        ticker = cast("str", row["ticker"])
+        meta = get_ticker_metadata(ticker, proxy_map=proxy_map)
+        if not meta["is_cad_denominated"] and row["recommended_allocation"] > 0:
+            original = row["recommended_allocation"]
+            current = float(allocations.at[idx, "recommended_allocation"])  # pyright: ignore[reportArgumentType]
+            allocations.at[idx, "recommended_allocation"] = current * (1.0 - fee)
+            logger.debug(
+                "Applied %.2f%% FX fee to %s: $%.2f -> $%.2f",
+                fee * 100,
+                ticker,
+                original,
+                allocations.at[idx, "recommended_allocation"],
+            )
+
+
+def _finalise_allocations(
+    allocations: pd.DataFrame,
+    *,
+    contribution_dollars: float,
+    execution_config: ExecutionConfig | None,
+    proxy_map: dict[str, dict[str, object]] | None,
+) -> pd.DataFrame:
+    """Turn allocations into whole-share recommendations and post-buy weights.
+
+    Applies the FX conversion fee, converts allocations to recommended
+    share counts, floors to whole units when fractional shares are not
+    allowed (tracking the unspent cash), and computes the estimated
+    post-buy portfolio weight of each holding.
+
+    Parameters
+    ----------
+    allocations :
+        Allocation frame produced by
+        :func:`pysharpe.execution.allocator.allocate_contribution`.
+        Modified in place and returned.
+    contribution_dollars :
+        Cash contributed to the portfolio, used for the post-buy weights.
+    execution_config :
+        Execution settings, or ``None`` for the defaults.
+    proxy_map :
+        Optional ticker metadata used to determine currency denomination.
+
+    Returns
+    -------
+    pandas.DataFrame
+        The updated allocation frame.
+    """
+
+    # --- FX fee application ---
+    _apply_fx_fees(allocations, execution_config, proxy_map)
+
+    valid_prices = allocations["latest_price"].where(allocations["latest_price"] > 0)
+    allocations["recommended_shares"] = (
+        allocations["recommended_allocation"] / valid_prices
+    )
+
+    leftover_cash = 0.0
+    if execution_config is not None and not execution_config.allow_fractional:
+        for idx in allocations.index:
+            raw_shares = float(allocations.at[idx, "recommended_shares"])  # pyright: ignore[reportArgumentType]
+            if pd.notna(raw_shares) and raw_shares > 0:
+                floored = np.floor(raw_shares)
+                price = allocations.at[idx, "latest_price"]
+                allocations.at[idx, "recommended_shares"] = floored
+                actual_cost = floored * price
+                unspent = allocations.at[idx, "recommended_allocation"] - actual_cost
+                allocations.at[idx, "recommended_allocation"] = actual_cost
+                leftover_cash += max(unspent, 0.0)
+        allocations["leftover_cash"] = leftover_cash
+
+    total_after = allocations["current_value"].sum() + contribution_dollars
+    if total_after > 0:
+        allocations["estimated_post_buy_weight"] = (
+            allocations["current_value"] + allocations["recommended_allocation"]
+        ) / total_after
+    else:
+        allocations["estimated_post_buy_weight"] = 0.0
+
+    return allocations
+
+
+def _merge_holdings_frame(
+    target_weights: pd.DataFrame,
+    latest_prices: pd.DataFrame,
+    holdings: pd.DataFrame,
+    fundamentals: pd.DataFrame | None,
+) -> pd.DataFrame:
+    """Merge target weights, latest prices, holdings, and fundamentals.
+
+    The merged frame is the common input to
+    :func:`pysharpe.execution.allocator.score_opportunities` in both the
+    single-account and multi-account paths.
+
+    Parameters
+    ----------
+    target_weights :
+        Target weights keyed by ticker.
+    latest_prices :
+        Latest observed price per ticker.
+    holdings :
+        Current holdings keyed by ticker.
+    fundamentals :
+        Optional fundamental data merged on the ticker column.
+
+    Returns
+    -------
+    pandas.DataFrame
+        The merged frame with numeric columns coerced and missing values
+        filled with ``0.0``.
+    """
+
+    merged = target_weights.merge(latest_prices, on="ticker", how="outer")
+    merged = merged.merge(holdings, on="ticker", how="outer")
+    merged = _merge_fundamentals(merged, fundamentals)
+
+    merged["target_weight"] = pd.to_numeric(
+        merged["target_weight"], errors="coerce"
+    ).fillna(0.0)
+    merged["current_value"] = pd.to_numeric(
+        merged["current_value"], errors="coerce"
+    ).fillna(0.0)
+    if "current_shares" in merged.columns:
+        merged["current_shares"] = pd.to_numeric(
+            merged["current_shares"], errors="coerce"
+        ).fillna(0.0)
+    return merged
+
+
+def _rename_single_data_column(
+    frame: pd.DataFrame,
+    target: str,
+    *,
+    error: str,
+) -> pd.DataFrame:
+    """Rename the sole non-ticker column of *frame* to *target*.
+
+    Some broker exports name the value column differently (``market_value``,
+    ``total_value``, ...).  When exactly one non-ticker column is present it
+    is renamed to *target*; otherwise the input is rejected.
+
+    Parameters
+    ----------
+    frame :
+        Holdings frame with a ``ticker`` column.
+    target :
+        Canonical column name to normalise to.
+    error :
+        Message used when the frame cannot be normalised.
+
+    Returns
+    -------
+    pandas.DataFrame
+        The frame with *target* present.  Returned unchanged when *target*
+        already exists.
+
+    Raises
+    ------
+    DataValidationError
+        If *target* is absent and there is not exactly one candidate column.
+    """
+
+    if target in frame.columns:
+        return frame
+    data_columns = [column for column in frame.columns if column != "ticker"]
+    if len(data_columns) == 1:
+        return frame.rename(columns={data_columns[0]: target})
+    raise DataValidationError(error)
+
+
 def _load_target_weights(
     portfolio_name: str,
     export_dir: Path,
@@ -282,24 +549,17 @@ def _load_target_weights(
             f"generate the weights."
         )
 
-    try:
-        frame = _rename_known_columns(pd.read_csv(path))
-    except pd.errors.EmptyDataError:
-        raise DataIngestionError(
-            f"Weights file for '{portfolio_name}' is empty: {path}\n"
-            f"Re-run 'pysharpe optimise --portfolio {portfolio_name}' to "
-            f"regenerate it."
-        ) from None
-    except pd.errors.ParserError as exc:
-        raise DataIngestionError(
-            f"Unable to parse weights file for '{portfolio_name}': {path}\n"
-            f"The file may be corrupted or use an unexpected format. "
-            f"Details: {exc}"
-        ) from exc
-    except (UnicodeDecodeError, OSError) as exc:
-        raise DataIngestionError(
-            f"Cannot read weights file for '{portfolio_name}': {path}\nDetails: {exc}"
-        ) from exc
+    frame = _rename_known_columns(
+        _read_artifact_csv(
+            path,
+            portfolio_name=portfolio_name,
+            label="Weights file",
+            empty_hint=(
+                f"Re-run 'pysharpe optimise --portfolio {portfolio_name}' to "
+                f"regenerate it."
+            ),
+        )
+    )
 
     if "ticker" not in frame.columns:
         raise DataValidationError(
@@ -358,47 +618,32 @@ def _load_latest_prices(
             f"generate it."
         )
 
-    try:
-        frame = pd.read_csv(path, index_col=0)
-    except pd.errors.EmptyDataError:
-        raise DataIngestionError(
-            f"Collated price history for '{portfolio_name}' is empty: {path}"
-        ) from None
-    except pd.errors.ParserError as exc:
-        raise DataIngestionError(
-            f"Unable to parse collated price history for "
-            f"'{portfolio_name}': {path}\n"
-            f"The file may be corrupted or use an unexpected format. "
-            f"Details: {exc}"
-        ) from exc
-    except (UnicodeDecodeError, OSError) as exc:
-        raise DataIngestionError(
-            f"Cannot read collated price history for "
-            f"'{portfolio_name}': {path}\n"
-            f"Details: {exc}"
-        ) from exc
+    frame = _read_artifact_csv(
+        path,
+        portfolio_name=portfolio_name,
+        label="Collated price history",
+        index_col=0,
+    )
 
     if frame.empty:
         raise DataIngestionError(
             f"Collated price history for '{portfolio_name}' is empty: {path}"
         )
 
-    prices = frame.apply(pd.to_numeric, errors="coerce").ffill()
+    prices = frame.apply(pd.to_numeric, errors="coerce")
     if prices.empty:
         raise DataIngestionError(
             f"Collated price history for '{portfolio_name}' has no numeric "
             f"price columns: {path}"
         )
 
-    latest = prices.iloc[-1].dropna()
-    if latest.empty:
+    latest_prices = latest_prices_from_frame(cast("pd.DataFrame", prices))
+    if latest_prices.empty:
         raise DataIngestionError(
             f"Unable to derive latest prices for '{portfolio_name}' from "
             f"{path}. All rows may contain NaN values."
         )
 
-    latest_prices = latest.rename_axis("ticker").reset_index(name="latest_price")
-    latest_prices["ticker"] = latest_prices["ticker"].astype(str).str.strip()
     return latest_prices, path
 
 
@@ -423,56 +668,7 @@ def _load_holdings_mapping(raw: str) -> dict[str, float]:
         If the holdings JSON file cannot be read.
     """
 
-    candidate = Path(raw).expanduser()
-    if candidate.exists():
-        try:
-            payload = candidate.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
-            raise DataIngestionError(
-                f"Cannot read holdings file: {candidate}\nDetails: {exc}"
-            ) from exc
-    else:
-        payload = raw
-
-    try:
-        data = json.loads(payload)
-    except json.JSONDecodeError as exc:
-        raise DataValidationError(
-            f"Holdings JSON is not valid. Check for missing commas, "
-            f"trailing commas, or unquoted keys.\n"
-            f"Details: {exc}"
-        ) from exc
-
-    if not isinstance(data, dict):
-        raise DataValidationError(
-            "Holdings JSON must be an object mapping ticker to value."
-        )
-
-    parsed: dict[str, float] = {}
-    for ticker, value in data.items():
-        clean_ticker = str(ticker).strip()
-        if not clean_ticker:
-            continue
-
-        numeric = pd.to_numeric(pd.Series([value]), errors="coerce").iloc[0]
-        if pd.isna(numeric):
-            raise DataValidationError(
-                f"Invalid holdings value for ticker '{clean_ticker}'. "
-                f"Value must be a number, got: {value!r}"
-            )
-        if numeric < 0:
-            raise DataValidationError(
-                f"Holdings value cannot be negative for ticker "
-                f"'{clean_ticker}'. Got: {numeric}"
-            )
-        parsed[clean_ticker] = float(numeric)
-
-    if not parsed:
-        raise DataValidationError(
-            "Holdings JSON did not contain any valid ticker entries. "
-            "Provide at least one ticker with a numeric value."
-        )
-    return parsed
+    return parse_holdings_mapping(raw)
 
 
 def _load_holdings_frame(
@@ -565,20 +761,18 @@ def _load_holdings_frame(
             )
     else:
         resolved_kind = holdings_kind
-        if resolved_kind == "value" and "current_value" not in frame.columns:
-            data_columns = [column for column in frame.columns if column != "ticker"]
-            if len(data_columns) == 1:
-                frame = frame.rename(columns={data_columns[0]: "current_value"})
-            else:
-                raise DataValidationError(
-                    "Holdings input is missing a current_value column."
-                )
-        if resolved_kind == "shares" and "shares" not in frame.columns:
-            data_columns = [column for column in frame.columns if column != "ticker"]
-            if len(data_columns) == 1:
-                frame = frame.rename(columns={data_columns[0]: "shares"})
-            else:
-                raise DataValidationError("Holdings input is missing a shares column.")
+        if resolved_kind == "value":
+            frame = _rename_single_data_column(
+                frame,
+                "current_value",
+                error="Holdings input is missing a current_value column.",
+            )
+        elif resolved_kind == "shares":
+            frame = _rename_single_data_column(
+                frame,
+                "shares",
+                error="Holdings input is missing a shares column.",
+            )
 
     account_cols = ["ticker"]
     if has_account:
@@ -867,20 +1061,9 @@ def build_rebalance_plan(
 
     if not has_accounts:
         # === Single-account path (existing behavior) ===
-        merged = target_weights.merge(latest_prices, on="ticker", how="outer")
-        merged = merged.merge(holdings, on="ticker", how="outer")
-        merged = _merge_fundamentals(merged, fundamentals)
-
-        merged["target_weight"] = pd.to_numeric(
-            merged["target_weight"], errors="coerce"
-        ).fillna(0.0)
-        merged["current_value"] = pd.to_numeric(
-            merged["current_value"], errors="coerce"
-        ).fillna(0.0)
-        if "current_shares" in merged.columns:
-            merged["current_shares"] = pd.to_numeric(
-                merged["current_shares"], errors="coerce"
-            ).fillna(0.0)
+        merged = _merge_holdings_frame(
+            target_weights, latest_prices, holdings, fundamentals
+        )
 
         scored = score_opportunities(merged, config=allocation_config)
         allocations = allocate_contribution(
@@ -889,56 +1072,13 @@ def build_rebalance_plan(
             config=allocation_config,
         )
 
-        # --- FX fee application ---
-        if execution_config is not None and execution_config.fx_fee_bps > 0:
-            for idx, row in allocations.iterrows():
-                ticker = row["ticker"]
-                meta = get_ticker_metadata(ticker, proxy_map=proxy_map)
-                if not meta["is_cad_denominated"] and row["recommended_allocation"] > 0:
-                    original = row["recommended_allocation"]
-                    fee = execution_config.fx_fee_decimal
-                    current = float(allocations.at[idx, "recommended_allocation"])  # pyright: ignore[reportArgumentType]
-                    allocations.at[idx, "recommended_allocation"] = current * (
-                        1.0 - fee
-                    )
-                    logger.debug(
-                        "Applied %.2f%% FX fee to %s: $%.2f -> $%.2f",
-                        fee * 100,
-                        ticker,
-                        original,
-                        allocations.at[idx, "recommended_allocation"],
-                    )
-
-        valid_prices = allocations["latest_price"].where(
-            allocations["latest_price"] > 0
+        # --- FX fee application, share counts, and post-buy weights ---
+        _finalise_allocations(
+            allocations,
+            contribution_dollars=new_cash,
+            execution_config=execution_config,
+            proxy_map=proxy_map,
         )
-        allocations["recommended_shares"] = (
-            allocations["recommended_allocation"] / valid_prices
-        )
-
-        leftover_cash = 0.0
-        if execution_config is not None and not execution_config.allow_fractional:
-            for idx in allocations.index:
-                raw_shares = float(allocations.at[idx, "recommended_shares"])  # pyright: ignore[reportArgumentType]
-                if pd.notna(raw_shares) and raw_shares > 0:
-                    floored = np.floor(raw_shares)
-                    price = allocations.at[idx, "latest_price"]
-                    allocations.at[idx, "recommended_shares"] = floored
-                    actual_cost = floored * price
-                    unspent = (
-                        allocations.at[idx, "recommended_allocation"] - actual_cost
-                    )
-                    allocations.at[idx, "recommended_allocation"] = actual_cost
-                    leftover_cash += max(unspent, 0.0)
-            allocations["leftover_cash"] = leftover_cash
-
-        total_after = allocations["current_value"].sum() + new_cash
-        if total_after > 0:
-            allocations["estimated_post_buy_weight"] = (
-                allocations["current_value"] + allocations["recommended_allocation"]
-            ) / total_after
-        else:
-            allocations["estimated_post_buy_weight"] = 0.0
 
         return RebalancePlan(
             portfolio_name=portfolio_name,
@@ -973,24 +1113,14 @@ def build_rebalance_plan(
     account_allocations: dict[str, pd.DataFrame] = {}
 
     for account in accounts:
-        acct_holdings = holdings[holdings["account"] == account].drop(
-            columns=["account"]
+        acct_holdings = cast(
+            "pd.DataFrame",
+            holdings[holdings["account"] == account].drop(columns=["account"]),
         )
 
-        merged = target_weights.merge(latest_prices, on="ticker", how="outer")
-        merged = merged.merge(acct_holdings, on="ticker", how="outer")
-        merged = _merge_fundamentals(merged, fundamentals)
-
-        merged["target_weight"] = pd.to_numeric(
-            merged["target_weight"], errors="coerce"
-        ).fillna(0.0)
-        merged["current_value"] = pd.to_numeric(
-            merged["current_value"], errors="coerce"
-        ).fillna(0.0)
-        if "current_shares" in merged.columns:
-            merged["current_shares"] = pd.to_numeric(
-                merged["current_shares"], errors="coerce"
-            ).fillna(0.0)
+        merged = _merge_holdings_frame(
+            target_weights, latest_prices, acct_holdings, fundamentals
+        )
 
         scored = score_opportunities(merged, config=allocation_config)
 
@@ -1039,48 +1169,13 @@ def build_rebalance_plan(
             config=allocation_config,
         )
 
-        # --- FX fee application ---
-        if execution_config is not None and execution_config.fx_fee_bps > 0:
-            for idx, row in allocations.iterrows():
-                ticker = row["ticker"]
-                meta = get_ticker_metadata(ticker, proxy_map=proxy_map)
-                if not meta["is_cad_denominated"] and row["recommended_allocation"] > 0:
-                    fee = execution_config.fx_fee_decimal
-                    current = float(allocations.at[idx, "recommended_allocation"])  # pyright: ignore[reportArgumentType]
-                    allocations.at[idx, "recommended_allocation"] = current * (
-                        1.0 - fee
-                    )
-
-        valid_prices = allocations["latest_price"].where(
-            allocations["latest_price"] > 0
+        # --- FX fee application, share counts, and post-buy weights ---
+        _finalise_allocations(
+            allocations,
+            contribution_dollars=account_cash[account],
+            execution_config=execution_config,
+            proxy_map=proxy_map,
         )
-        allocations["recommended_shares"] = (
-            allocations["recommended_allocation"] / valid_prices
-        )
-
-        leftover_cash = 0.0
-        if execution_config is not None and not execution_config.allow_fractional:
-            for idx in allocations.index:
-                raw_shares = float(allocations.at[idx, "recommended_shares"])  # pyright: ignore[reportArgumentType]
-                if pd.notna(raw_shares) and raw_shares > 0:
-                    floored = np.floor(raw_shares)
-                    price = allocations.at[idx, "latest_price"]
-                    allocations.at[idx, "recommended_shares"] = floored
-                    actual_cost = floored * price
-                    unspent = (
-                        allocations.at[idx, "recommended_allocation"] - actual_cost
-                    )
-                    allocations.at[idx, "recommended_allocation"] = actual_cost
-                    leftover_cash += max(unspent, 0.0)
-            allocations["leftover_cash"] = leftover_cash
-
-        total_after = allocations["current_value"].sum() + account_cash[account]
-        if total_after > 0:
-            allocations["estimated_post_buy_weight"] = (
-                allocations["current_value"] + allocations["recommended_allocation"]
-            ) / total_after
-        else:
-            allocations["estimated_post_buy_weight"] = 0.0
 
         # Tag allocations with account for downstream grouping
         allocations["account"] = account
@@ -1232,20 +1327,27 @@ def format_rebalance_plan(
     return "\n".join(lines)
 
 
-def _build_parser() -> argparse.ArgumentParser:
-    """Construct the standalone rebalance CLI argument parser.
+def add_rebalance_arguments(
+    parser: argparse.ArgumentParser,
+    *,
+    include_allow_fractional: bool = False,
+) -> None:
+    """Register the shared rebalance arguments on *parser*.
 
-    Returns
-    -------
-    argparse.ArgumentParser
-        Parser configured for the standalone ``scripts/rebalance.py`` entry
-        point.
+    Both the ``pysharpe rebalance`` sub-command and the standalone
+    ``scripts/rebalance.py`` entry point accept the same core options, so
+    the definitions live here once and cannot drift apart.
+
+    Parameters
+    ----------
+    parser :
+        The parser (or sub-parser) to register the arguments on.
+    include_allow_fractional :
+        When ``True`` also register ``--allow-fractional``, which overrides
+        the ``portfolio_config.json`` setting and is only meaningful for
+        the top-level CLI.
     """
 
-    parser = argparse.ArgumentParser(
-        prog="rebalance.py",
-        description="Build buy orders from saved PySharpe optimisation outputs.",
-    )
     parser.add_argument(
         "--portfolio",
         required=True,
@@ -1302,7 +1404,96 @@ def _build_parser() -> argparse.ArgumentParser:
             "positive buy recommendations."
         ),
     )
+    if include_allow_fractional:
+        parser.add_argument(
+            "--allow-fractional",
+            action="store_true",
+            default=None,
+            help=(
+                "Allow fractional share purchases. When set, overrides "
+                "the portfolio_config.json setting to True."
+            ),
+        )
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    """Construct the standalone rebalance CLI argument parser.
+
+    Returns
+    -------
+    argparse.ArgumentParser
+        Parser configured for the standalone ``scripts/rebalance.py`` entry
+        point.
+    """
+
+    parser = argparse.ArgumentParser(
+        prog="rebalance.py",
+        description="Build buy orders from saved PySharpe optimisation outputs.",
+    )
+    add_rebalance_arguments(parser)
     return parser
+
+
+def run_rebalance(
+    *,
+    portfolio_name: str,
+    new_cash: float,
+    holdings_csv: str | Path | None,
+    holdings_mapping: dict[str, float] | None,
+    holdings_kind: str,
+    export_dir: Path | None,
+    config_path: Path | None,
+    execution_config: ExecutionConfig | None = None,
+    proxy_map: dict[str, dict[str, object]] | None = None,
+    include_zero_buys: bool = False,
+) -> str:
+    """Build a rebalance plan and render it as text.
+
+    Shared by the ``pysharpe rebalance`` subcommand and the standalone
+    ``scripts/rebalance.py`` entry point so the two cannot drift apart.
+
+    Parameters
+    ----------
+    portfolio_name :
+        Name of the portfolio to rebalance.
+    new_cash :
+        New cash to contribute, in dollars.
+    holdings_csv :
+        Optional path to a holdings CSV.
+    holdings_mapping :
+        Optional pre-parsed holdings mapping (ticker to value or shares).
+    holdings_kind :
+        Either ``"value"`` or ``"shares"``.
+    export_dir :
+        Directory holding the optimisation artefacts.
+    config_path :
+        Optional JSON config with allocation weights and fundamentals.
+    execution_config :
+        Optional execution settings (tax drag, FX fee, fractional shares).
+    proxy_map :
+        Optional ticker metadata used to determine currency denomination.
+    include_zero_buys :
+        When ``True`` show the full merged portfolio state rather than only
+        positive buy recommendations.
+
+    Returns
+    -------
+    str
+        The rendered rebalance plan.
+    """
+
+    plan = build_rebalance_plan(
+        portfolio_name,
+        new_cash=new_cash,
+        holdings_csv=holdings_csv,
+        holdings_mapping=holdings_mapping,
+        holdings_kind=holdings_kind,
+        export_dir=export_dir,
+        config_path=config_path,
+        execution_config=execution_config,
+        proxy_map=proxy_map,
+    )
+    return format_rebalance_plan(plan, include_zero_buys=include_zero_buys)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -1333,21 +1524,29 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
 
     try:
-        plan = build_rebalance_plan(
-            args.portfolio,
+        rendered = run_rebalance(
+            portfolio_name=args.portfolio,
             new_cash=args.new_cash,
             holdings_csv=args.holdings_csv,
             holdings_mapping=holdings_mapping,
             holdings_kind=args.holdings_kind,
             export_dir=args.export_dir,
             config_path=args.config,
+            include_zero_buys=args.include_zero_buys,
         )
     except (FileNotFoundError, OSError, ValueError) as exc:
         print(f"Error: {exc}")
         return 1
 
-    print(format_rebalance_plan(plan, include_zero_buys=args.include_zero_buys))
+    print(rendered)
     return 0
 
 
-__all__ = ["RebalancePlan", "build_rebalance_plan", "format_rebalance_plan", "main"]
+__all__ = [
+    "RebalancePlan",
+    "add_rebalance_arguments",
+    "build_rebalance_plan",
+    "format_rebalance_plan",
+    "main",
+    "run_rebalance",
+]

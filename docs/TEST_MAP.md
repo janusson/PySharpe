@@ -137,6 +137,12 @@ your change instead of the full suite every time.
 ## `test_app_helpers.py`
 - `app`
 
+## `test_workspace.py`
+- `app` (navigation without network/solver work, snapshot metrics, explicit price loading)
+- `pysharpe.app.workspace` (buy-and-hold growth, missing coverage, invalid weights)
+- `pysharpe.app.portfolio_import` (CSV aliases, invalid rows, snapshot schema preservation)
+- Post-import portfolio selection before widget construction
+
 ## `test_backtest_page.py`
 - `pysharpe.analysis.backtest_engine`
 - `pysharpe.metrics`
@@ -159,6 +165,29 @@ your change instead of the full suite every time.
 ## `test_sample_size.py`
 - `pysharpe.validation.sample_size`
 
+## `test_portfolio_store.py`
+- `pysharpe.data.portfolio` (PortfolioRecord / PortfolioStore persistence)
+- `pysharpe.config` (`portfolio_store_dir`)
+
+## `test_portfolio_analytics.py`
+- `pysharpe.analysis.portfolio_analytics` (exposures, look-through, fund costs)
+- `pysharpe.data.portfolio`
+- `pysharpe.app.portfolio_ui` (cross-surface report equality)
+
+## `test_portfolio_cli.py`
+- `pysharpe.cli` (`portfolio import` / `show` / `costs` end-to-end)
+
+## `test_trade_costs.py`
+- `pysharpe.execution.costs` (trade-cost model, recurring-expense guard)
+- `pysharpe.analysis.backtest_engine` (no MER deduction from net-of-expense prices)
+
+## `test_shared_helpers.py`
+- `pysharpe.data.frames` (interior-only gap filling, latest-price extraction)
+- `pysharpe.data.collated` (collated artefact path and loading)
+- `pysharpe.execution.holdings` (broker holdings grammar)
+- `pysharpe.execution.acb_pool` (CRA weighted-average cost-base arithmetic)
+- `pysharpe.analysis.harmonized` (account drag, comparison-pipeline defaults)
+
 ---
 
 ## Quick Reference — Run These For Your Change
@@ -169,19 +198,27 @@ your change instead of the full suite every time.
 | `analysis/backtest.py`, `analysis/benchmarks.py`, `analysis/scoring.py`, `analysis/visualization.py` | `pytest tests/test_analysis.py` |
 | `analysis/backtest_engine.py` | `pytest tests/test_analysis_backtest_engine.py tests/test_analysis_transaction_costs.py` |
 | `analysis/categorization.py` | `pytest tests/test_categorization.py` |
+| `analysis/harmonized.py` | `pytest tests/test_shared_helpers.py` |
 | `analysis/comparison.py` | `pytest tests/test_analysis_comparison.py` |
 | `analysis/time_series.py` | `pytest tests/test_analysis_time_series.py` |
-| `app.py`, `app/*.py` | `pytest tests/test_app_streamlit.py tests/test_app_helpers.py` |
-| `cli.py` | `pytest tests/test_cli.py` |
+| `app.py`, `app/*.py` | `pytest tests/test_workspace.py tests/test_app_streamlit.py tests/test_app_helpers.py tests/test_portfolio_analytics.py` |
+| `cli.py` | `pytest tests/test_cli.py tests/test_portfolio_cli.py` |
 | `config.py` | `pytest tests/test_config.py tests/test_2d_allocation.py` |
+| `data/collated.py` | `pytest tests/test_shared_helpers.py` |
 | `data/collation.py` | `pytest tests/test_collation.py` |
 | `data/fetcher.py` | `pytest tests/test_fetcher.py tests/test_fx_adjustment.py tests/test_data_fetcher_cache.py tests/test_collation.py` |
+| `data/frames.py` | `pytest tests/test_shared_helpers.py` |
 | `data/linkage.py` | `pytest tests/test_data_linkage.py` |
+| `data/portfolio.py` | `pytest tests/test_portfolio_store.py tests/test_portfolio_analytics.py` |
+| `analysis/portfolio_analytics.py` | `pytest tests/test_portfolio_analytics.py` |
+| `execution/costs.py` | `pytest tests/test_trade_costs.py` |
 | `data_collector.py` | `pytest tests/test_data_collector.py` |
 | `exceptions.py` | `pytest tests/test_optimization_base.py tests/test_covariance_shrinkage.py tests/test_black_litterman.py tests/test_optimization_hrp.py` |
 | `execution/allocator.py` | `pytest tests/test_2d_allocation.py` |
+| `execution/acb_pool.py` | `pytest tests/test_shared_helpers.py` |
 | `execution/brokerage.py` | `pytest tests/test_brokerage.py` |
 | `execution/cash_flow_rebalance.py` | `pytest tests/test_cash_flow_rebalance.py` |
+| `execution/holdings.py` | `pytest tests/test_shared_helpers.py` |
 | `execution/rebalance.py` | `pytest tests/test_brokerage.py tests/test_tax_location.py` |
 | `execution/tax_tracker.py` | `pytest tests/test_tax_tracker.py` |
 | `guardrails/tax_compliance.py` | `pytest tests/test_tax_compliance.py` |

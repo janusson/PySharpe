@@ -249,6 +249,7 @@ class PySharpeSettings:
         price_history_dir: Folder containing per-ticker CSV downloads.
         export_dir: Folder containing collated portfolios and optimisation outputs.
         portfolio_dir: Folder containing user-provided portfolio definitions.
+        portfolio_store_dir: Folder containing persistent portfolio records (JSON).
         info_dir: Folder used by the info download helpers.
         log_dir: Folder for timestamped log files.
         log_level: Default logging threshold (INFO by default).
@@ -266,6 +267,7 @@ class PySharpeSettings:
     price_history_dir: Path = field(init=False)
     export_dir: Path = field(init=False)
     portfolio_dir: Path = field(init=False)
+    portfolio_store_dir: Path = field(init=False)
     info_dir: Path = field(init=False)
     log_dir: Path = field(default_factory=lambda: Path("logs"))
     log_level: str = "INFO"
@@ -283,6 +285,7 @@ class PySharpeSettings:
         object.__setattr__(self, "data_dir", self.data_dir.resolve())
         object.__setattr__(self, "cache_dir", self.data_dir / "cache")
         object.__setattr__(self, "portfolio_dir", self.data_dir / "portfolio")
+        object.__setattr__(self, "portfolio_store_dir", self.data_dir / "portfolios")
         object.__setattr__(self, "price_history_dir", self.data_dir / "price_hist")
         object.__setattr__(self, "export_dir", self.data_dir / "exports")
         object.__setattr__(self, "info_dir", self.data_dir / "info")
@@ -305,6 +308,7 @@ class PySharpeSettings:
         for directory in (
             self.cache_dir,
             self.portfolio_dir,
+            self.portfolio_store_dir,
             self.price_history_dir,
             self.export_dir,
             self.info_dir,
@@ -318,6 +322,37 @@ def _path_from_env(var_name: str, default: Path) -> Path:
     if not override:
         return default
     return Path(override).expanduser()
+
+
+def _parse_account_mapping(
+    raw: object,
+    target: dict[AccountType, float],
+    *,
+    label: str,
+) -> None:
+    """Parse an ``{account: amount}`` mapping into *target*.
+
+    Invalid entries are skipped with a warning rather than aborting the
+    whole configuration load.
+
+    Parameters
+    ----------
+    raw :
+        The raw mapping.  Ignored when it is not a non-empty dict.
+    target :
+        Mapping updated in place with the parsed entries.
+    label :
+        Human-readable name of the setting, used in the warning message.
+    """
+
+    if not raw or not isinstance(raw, dict):
+        return
+    for key, value in raw.items():
+        try:
+            acct = _normalize_account(str(key))
+            target[acct] = float(value)
+        except (ValueError, TypeError) as exc:
+            logger.warning("Skipping invalid %s entry '%s': %s", label, key, exc)
 
 
 def build_settings(base_dir: Path | None = None) -> PySharpeSettings:
@@ -411,15 +446,11 @@ def build_settings(base_dir: Path | None = None) -> PySharpeSettings:
     if capacities_env:
         try:
             raw_capacities = json.loads(capacities_env)
-            if isinstance(raw_capacities, dict):
-                for key, value in raw_capacities.items():
-                    try:
-                        acct = _normalize_account(str(key))
-                        account_capacities[acct] = float(value)
-                    except (ValueError, TypeError) as exc:
-                        logger.warning(
-                            "Skipping invalid account_capacity entry '%s': %s", key, exc
-                        )
+            _parse_account_mapping(
+                raw_capacities,
+                account_capacities,
+                label="account_capacity",
+            )
         except (json.JSONDecodeError, TypeError) as exc:
             logger.warning(
                 "PYSHARPE_ACCOUNT_CAPACITIES is not valid JSON: %s. Using defaults.",
@@ -433,15 +464,11 @@ def build_settings(base_dir: Path | None = None) -> PySharpeSettings:
 
             # account_room: {"TFSA": 7000, "RRSP": 30000, ...}
             raw_room = portfolio_data.get("account_room")
-            if raw_room and isinstance(raw_room, dict):
-                for key, value in raw_room.items():
-                    try:
-                        acct = _normalize_account(str(key))
-                        account_room[acct] = float(value)
-                    except (ValueError, TypeError) as exc:
-                        logger.warning(
-                            "Skipping invalid account_room entry '%s': %s", key, exc
-                        )
+            _parse_account_mapping(
+                raw_room,
+                account_room,
+                label="account_room",
+            )
 
             # tax_profile from file (overrides env var when present)
             raw_tax = portfolio_data.get("tax_profile")
@@ -463,17 +490,11 @@ def build_settings(base_dir: Path | None = None) -> PySharpeSettings:
 
             # account_capacities from file (merged with env-var entries)
             raw_capacities = portfolio_data.get("account_capacities")
-            if raw_capacities and isinstance(raw_capacities, dict):
-                for key, value in raw_capacities.items():
-                    try:
-                        acct = _normalize_account(str(key))
-                        account_capacities[acct] = float(value)
-                    except (ValueError, TypeError) as exc:
-                        logger.warning(
-                            "Skipping invalid account_capacities entry '%s': %s",
-                            key,
-                            exc,
-                        )
+            _parse_account_mapping(
+                raw_capacities,
+                account_capacities,
+                label="account_capacities",
+            )
 
             # asset_tax_profiles: {"VOO": {"is_us_listed": true, ...}, ...}
             raw_profiles = portfolio_data.get("asset_tax_profiles")

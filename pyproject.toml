@@ -40,6 +40,7 @@ dependencies = [
     "matplotlib>=3.9",
     "seaborn>=0.13",
     "streamlit>=1.52",
+    "pyright>=1.1.411",
 ]
 
 [project.optional-dependencies]
@@ -76,6 +77,9 @@ Issues = "https://github.com/janusson/PySharpe/issues"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"pysharpe.app" = ["*.css"]
 
 [tool.setuptools.exclude-package-data]
 "pysharpe" = ["*.ipynb", "docs/*", "examples/*"]

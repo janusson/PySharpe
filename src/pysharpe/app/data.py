@@ -16,6 +16,7 @@ import yfinance as yf
 from pysharpe.config import get_settings
 from pysharpe.data.collation import CollationService
 from pysharpe.data.fetcher import YFinancePriceFetcher
+from pysharpe.data.frames import ffill_within_observed_range
 
 LOGGER = logging.getLogger("pysharpe.app")
 
@@ -69,14 +70,14 @@ def _deduplicate_columns(columns: Iterable[object]) -> pd.Index:
 
 
 def _clean_numeric_frame(frame: pd.DataFrame) -> pd.DataFrame:
-    """Forward/backward fill numeric data and normalise labels."""
+    """Forward-fill interior numeric gaps and normalise labels."""
 
     if frame.empty:
         return frame
     cleaned = frame.dropna(how="all", axis=1)
     if cleaned.empty:
         return cleaned
-    cleaned = cleaned.ffill().bfill()
+    cleaned = ffill_within_observed_range(cleaned)
     cleaned.columns = _deduplicate_columns(cleaned.columns)
     return cleaned
 
@@ -227,6 +228,35 @@ def _make_portfolio_name(tickers: Iterable[str]) -> str:
     return f"streamlit_{slug}"
 
 
+def _trim_to_date_range(
+    frame: pd.DataFrame,
+    start_ts: pd.Timestamp | None,
+    end_ts: pd.Timestamp | None,
+) -> pd.DataFrame:
+    """Restrict *frame* to the requested window and fill interior gaps.
+
+    Parameters
+    ----------
+    frame :
+        Price frame indexed by date with one column per ticker.
+    start_ts :
+        Inclusive lower bound, or ``None`` for no lower bound.
+    end_ts :
+        Inclusive upper bound, or ``None`` for no upper bound.
+
+    Returns
+    -------
+    pandas.DataFrame
+        The trimmed frame with interior gaps forward-filled.
+    """
+
+    if start_ts is not None:
+        frame = frame.loc[start_ts:]
+    if end_ts is not None:
+        frame = frame.loc[:end_ts]
+    return ffill_within_observed_range(frame)
+
+
 @st.cache_data(show_spinner=False)
 def _load_collated_from_disk(path: str) -> pd.DataFrame | None:
     csv_path = Path(path)
@@ -281,12 +311,11 @@ def load_prices(
             ticker for ticker in tickers_tuple if ticker in cached_collated.columns
         ]
         if len(available_columns) == len(tickers_tuple):
-            combined = cached_collated.loc[:, available_columns].sort_index()
-            if start_ts is not None:
-                combined = combined.loc[start_ts:]
-            if end_ts is not None:
-                combined = combined.loc[:end_ts]
-            combined = combined.ffill().bfill()
+            combined = _trim_to_date_range(
+                cached_collated.loc[:, available_columns].sort_index(),
+                start_ts,
+                end_ts,
+            )
             if combined.empty:
                 raise RuntimeError(
                     "Cached price data does not cover the selected date range. "
@@ -366,12 +395,7 @@ def load_prices(
     combined.index.name = "Date"
     _normalize_datetime_index(combined)
 
-    if start_ts is not None:
-        combined = combined.loc[start_ts:]
-    if end_ts is not None:
-        combined = combined.loc[:end_ts]
-
-    combined = combined.ffill().bfill()
+    combined = _trim_to_date_range(combined, start_ts, end_ts)
     if combined.empty:
         LOGGER.error(
             "Filtered price frame is empty after applying date range for tickers: %s",

@@ -437,6 +437,38 @@ bug that shipped and was later fixed — the goal is to prevent recurrence.
 - **Regression test**: ``test_sharpe_optimizer_optimize_raises_on_failure``
 - **Grep guard**: ``grep -rn '_fallback_result\|if not result.success' src/pysharpe/ --include='*.py'``
 
+### 2026 — MER double-counted on a net-of-expense return series
+- **Symptom**: A "cost-adjusted" figure that silently charged fund fees twice,
+  or a portfolio MER reported as a bare scalar while some holdings had no MER.
+- **Root cause**: ETF adjusted-close prices are already net of fund expenses
+  (`auto_adjust=True`, `Adj Close` preferred). Subtracting a MER again — e.g.
+  from a backtest equity curve built on observed prices — double-counts the
+  fee. Collapsing the known/unknown MER figures into one scalar turns a missing
+  fee into a silent zero.
+- **Verified basis**: the default yfinance fetcher requests `auto_adjust=True`,
+  which adjusts distributions and splits; it does not itself deduct MER. The
+  standard ETF price history is still `net_of_expenses` because fund expenses
+  are charged inside the fund and are reflected in its observed market/NAV
+  history. `SharpeOptimizer` computes returns from its input prices and then
+  subtracts configured MER, so the standard observed-ETF path deducts MER twice.
+- **Guard coverage**: `deduct_recurring_expense` takes an explicit `FeeBasis`
+  argument, rejects `net_of_expenses` / `estimated_net`, and deducts once
+  (pro-rated per period) on `gross_of_expenses`. `HistoricalBacktester` deducts
+  only trading costs, never a MER. This guard does not currently cover
+  `SharpeOptimizer`, whose generic input frame has no basis parameter; see D1 in
+  `docs/PORTFOLIO_ANALYTICS_PLAN.md`. Do not describe its result as universally
+  after-MER until that contract is enforced.
+- Fund costs are reported as `weighted_mer_known`,
+  `weighted_mer_lower_bound`, and `estimated_expense_lower_bound` with explicit
+  `unknown_weight`.
+- **Regression tests**: `test_mer_not_deducted_from_net_of_expense_series`,
+  `test_gross_series_deducted_exactly_once`,
+  `test_backtester_does_not_deduct_a_mer_from_observed_prices`,
+  `test_missing_mer_is_explicit_not_zero` (all in `tests/test_trade_costs.py`
+  and `tests/test_portfolio_analytics.py`).
+- **Grep guard**: `grep -rin 'mer' src/pysharpe/analysis/backtest_engine.py` must
+  return nothing; the backtester must not deduct MER from observed prices.
+
 ### 2024 — MER double-division
 - **Symptom**: Reported portfolio MER was 100× smaller than intended. An ETF
   with a 0.17% MER showed as 0.0017%.
@@ -533,6 +565,62 @@ bug that shipped and was later fixed — the goal is to prevent recurrence.
 ---
 
 ## Pre-commit verification checklist
+
+### 2026 — Portfolio workspace presentation boundaries
+
+- A saved holdings snapshot does not establish historical account performance.
+  The workspace labels price-history curves as hypothetical buy-and-hold
+  research, retains their initial observation at 100, and excludes uncovered
+  dates rather than filling them. Regression coverage: `test_research_growth_*`.
+- Streamlit executes collapsed expanders and ordinary tabs eagerly. Keep data
+  downloads behind an explicit action and dispatch only the selected research
+  or contribution tool, so a missing optimizer export cannot stop other pages.
+  Coverage: `test_workspace_starts_without_downloading_prices`,
+  `test_saved_holdings_and_partial_costs_work_without_price_history`, and
+  `test_research_waits_for_explicit_load`.
+- An instantiated widget's session-state value cannot be changed later in the
+  same run. Imported portfolio selection is queued for the next run and applied
+  before the portfolio selectbox is created. Regression:
+  `test_newly_imported_portfolio_is_selected_on_the_next_run`.
+- Keep native navigation inputs focusable; CSS must not hide input elements or
+  their ancestors. Verify the label click and keyboard navigation in a browser,
+  in addition to Streamlit AppTest, when changing radio styling.
+
+### 2026 — Shared helpers must keep the *original* fill and sort semantics
+
+- `pysharpe.data.frames.ffill_within_observed_range` fills **interior** gaps
+  only: leading and trailing gaps stay missing so no price is carried
+  backwards in time (lookahead bias) or forwards past the last quote. A gap
+  is interior when the same column has an observation on *both* sides, so a
+  gap immediately before a later observation is filled, not treated as
+  trailing.
+- `pysharpe.data.collated.load_collated_prices` deliberately uses a **plain**
+  `ffill()` and only sorts the index when a `time_constraint` is supplied.
+  That is the pre-refactor behaviour of both consumers; it is *not* the
+  interior-only policy above. Do not "unify" the two without changing
+  consumer behaviour.
+- `pysharpe.execution.acb_pool` keeps the CRA weighted-average rule: a
+  disposition removes the sold shares' proportional slice of the pool and
+  leaves the per-share basis unchanged. The `1e-12` guard zeroes a position
+  whose last fractional share was sold.
+- `pysharpe.analysis.harmonized.apply_account_drag` is the single tax-drag
+  path shared by the dashboard and the benchmark analytics. It must stay
+  numerically identical to `AssetLocationEngine.compute_tax_adjusted_return`
+  so the two comparison rows remain comparable. `R_net = R - MER - drag`.
+- The TFSA/registered ledger (`execution/tax_tracker`) and the Non-Registered
+  compliance ledger (`guardrails/tax_compliance`) stay **separate classes**;
+  only their pool arithmetic and validation are shared. They still differ
+  in ways that must be preserved: the registered ledger rejects a seeded
+  `shares=0, cost>0` position, and its empty-position sale error reads
+  "no shares or zero cost basis" where the Non-Registered one reads
+  "no shares held". `ensure_sellable` takes that wording as a parameter
+  for exactly this reason — do not unify the two messages.
+- `execution.rebalance.run_rebalance` is the single rebalance execution
+  path shared by the `pysharpe rebalance` subcommand and
+  `scripts/rebalance.py`. The CLI adds `execution_config` and `proxy_map`;
+  the standalone script does not. Both must keep their own error
+  handling: the CLI catches `PySharpeError` as well, the standalone
+  script does not.
 
 Before declaring any change "done", verify:
 

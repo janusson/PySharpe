@@ -178,6 +178,19 @@ class SharpeOptimizer:
     # Internal helpers
     # ------------------------------------------------------------------
 
+    def _effective_mer(self, ticker: str) -> float:
+        """Return the MER to deduct for *ticker*.
+
+        The asset's own tax characteristics take precedence over the
+        configured per-ticker MER; assets without characteristics fall back
+        to the configured value.
+        """
+
+        char = self.config.asset_characteristics.get(ticker)
+        if char is not None:
+            return char.mer
+        return self.config.mer_by_ticker.get(ticker, 0.0)
+
     def _build_net_return_matrix(self) -> np.ndarray:
         """Build (N × M) matrix of tax-adjusted annualised expected returns.
 
@@ -190,11 +203,7 @@ class SharpeOptimizer:
             # Classic 1-D path — deduct MER only
             net = np.zeros((self._num_assets, 1))
             for i, ticker in enumerate(self.assets):
-                mer = self.config.mer_by_ticker.get(ticker, 0.0)
-                char = self.config.asset_characteristics.get(ticker)
-                if char is not None:
-                    mer = char.mer
-                net[i, 0] = self._gross_returns[i] - mer
+                net[i, 0] = self._gross_returns[i] - self._effective_mer(ticker)
             return net
 
         # 2-D path — use AssetLocationEngine
@@ -306,11 +315,7 @@ class SharpeOptimizer:
             # 1-D fallback
             portfolio_return = float(np.dot(weights, self._gross_returns))
             for i, ticker in enumerate(self.assets):
-                mer = self.config.mer_by_ticker.get(ticker, 0.0)
-                char = self.config.asset_characteristics.get(ticker)
-                if char is not None:
-                    mer = char.mer
-                portfolio_return -= weights[i] * mer
+                portfolio_return -= weights[i] * self._effective_mer(ticker)
 
         # --- Volatility (asset-level covariance) ---
         if weights.size == self._num_vars:

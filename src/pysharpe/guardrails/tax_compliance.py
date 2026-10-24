@@ -33,6 +33,13 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any
 
+from pysharpe.execution.acb_pool import (
+    add_to_pool,
+    ensure_sellable,
+    reduce_pool_for_sale,
+    unrealized_gain_loss,
+    validate_initial_position,
+)
 from pysharpe.execution.tax_tracker import ACBPosition
 
 logger = logging.getLogger(__name__)
@@ -226,20 +233,7 @@ class ACBTracker:
 
         if initial_positions:
             for ticker, (shares, cost) in initial_positions.items():
-                if shares < 0:
-                    raise ValueError(
-                        f"Initial shares for '{ticker}' must be non-negative; "
-                        f"got {shares}."
-                    )
-                if cost < 0:
-                    raise ValueError(
-                        f"Initial cost for '{ticker}' must be non-negative; got {cost}."
-                    )
-                if shares > 0 and cost <= 0:
-                    raise ValueError(
-                        f"Initial cost for '{ticker}' must be positive when "
-                        f"shares > 0; got cost={cost} for {shares} shares."
-                    )
+                validate_initial_position(ticker, shares, cost)
                 self._positions[ticker] = ACBPosition(
                     ticker=ticker,
                     total_shares=shares,
@@ -325,8 +319,7 @@ class ACBTracker:
         total_acquisition = purchase_cost + commission
         pos = self.get_position(ticker)
 
-        pos.total_shares += shares
-        pos.total_cost += total_acquisition
+        add_to_pool(pos, shares, total_acquisition)
 
         self._trades.append(
             TransactionRecord(
@@ -402,16 +395,7 @@ class ACBTracker:
             raise ValueError(f"Commission must be non-negative; got {commission}.")
 
         pos = self.get_position(ticker)
-        if pos.total_shares <= 0 or pos.total_cost <= 0:
-            raise ValueError(
-                f"Cannot sell '{ticker}': no shares held "
-                f"(shares={pos.total_shares}, total_cost={pos.total_cost})."
-            )
-        if shares > pos.total_shares:
-            raise ValueError(
-                f"Cannot sell {shares} shares of '{ticker}'; only "
-                f"{pos.total_shares} held."
-            )
+        ensure_sellable(pos, ticker, shares)
 
         acb_per_share = pos.acb_per_share
         acb_of_sold = shares * acb_per_share
@@ -419,13 +403,7 @@ class ACBTracker:
         gain_loss = proceeds - acb_of_sold - commission
 
         # Reduce the pool proportionally
-        pos.total_shares -= shares
-        pos.total_cost -= acb_of_sold
-
-        # Guard against floating-point drift
-        if pos.total_shares < 1e-12:
-            pos.total_shares = 0.0
-            pos.total_cost = 0.0
+        reduce_pool_for_sale(pos, shares)
 
         self._trades.append(
             TransactionRecord(
@@ -467,14 +445,8 @@ class ACBTracker:
         float
             Unrealized gain (>0) or loss (<0) in dollars.
         """
-        if current_price < 0:
-            raise ValueError(
-                f"current_price must be non-negative; got {current_price}."
-            )
         pos = self.get_position(ticker)
-        if pos.total_shares <= 0:
-            return 0.0
-        return pos.total_shares * current_price - pos.total_cost
+        return unrealized_gain_loss(pos, current_price)
 
 
 # ---------------------------------------------------------------------------

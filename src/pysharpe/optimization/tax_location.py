@@ -193,22 +193,33 @@ class AssetTaxCharacteristics:
     mer: float = 0.0
 
     def __post_init__(self) -> None:
-        if self.dividend_yield < 0.0:
+        if not np.isfinite(self.dividend_yield) or self.dividend_yield < 0.0:
             raise ValueError(
-                f"dividend_yield must be non-negative, got {self.dividend_yield}"
+                "dividend_yield must be finite and non-negative, "
+                f"got {self.dividend_yield}"
             )
-        total = (
-            self.income_frac_interest
-            + self.income_frac_eligible_dividends
-            + self.income_frac_foreign_income
-            + self.income_frac_capital_gains
-        )
+
+        income_fractions = {
+            "income_frac_interest": self.income_frac_interest,
+            "income_frac_eligible_dividends": self.income_frac_eligible_dividends,
+            "income_frac_foreign_income": self.income_frac_foreign_income,
+            "income_frac_capital_gains": self.income_frac_capital_gains,
+        }
+        for name, fraction in income_fractions.items():
+            if not np.isfinite(fraction) or not 0.0 <= fraction <= 1.0:
+                raise ValueError(
+                    f"{name} must be finite and between 0 and 1, got {fraction}"
+                )
+
+        total = sum(income_fractions.values())
         if not np.isclose(total, 1.0):
             raise ValueError(
                 f"Income fractions for {self.ticker!r} must sum to 1.0; got {total}"
             )
-        if self.mer < 0.0:
-            raise ValueError(f"MER must be non-negative, got {self.mer}")
+        if not np.isfinite(self.mer) or not 0.0 <= self.mer < 0.10:
+            raise ValueError(
+                f"MER must be a finite decimal fraction below 0.10, got {self.mer}"
+            )
 
     @property
     def has_us_equity_exposure(self) -> bool:

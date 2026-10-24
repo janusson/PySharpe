@@ -14,6 +14,12 @@ from pypfopt.expected_returns import mean_historical_return
 
 logger = logging.getLogger(__name__)
 
+#: Default Bayes-Stein shrinkage intensity used across the optimisation and
+#: comparison pipelines.  The comparison pipeline must use the same
+#: estimator as the optimiser so the reported rows are mathematically
+#: equivalent.
+DEFAULT_SHRINKAGE_FLOOR: float = 0.3
+
 
 def shrinkage_expected_return(
     prices: pd.DataFrame,

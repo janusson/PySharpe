@@ -19,6 +19,7 @@ except ImportError:  # pragma: no cover
 import shutil
 
 from pysharpe.config import ExecutionConfig
+from pysharpe.data.frames import latest_prices_from_frame
 from pysharpe.execution.rebalance import RebalancePlan, build_rebalance_plan
 
 
@@ -98,7 +99,7 @@ def _render_buy_orders_table(plan: RebalancePlan) -> None:
         lambda v: f"{v:.4f}" if not pd.isna(v) else "—"
     )
 
-    st.markdown("### 💰 Buy Orders")
+    st.markdown("### Buy orders")
     st.dataframe(display, width="stretch", hide_index=True)
 
     total_buy = buy["recommended_allocation"].sum()
@@ -149,17 +150,8 @@ def _derive_latest_prices(price_data: pd.DataFrame) -> pd.DataFrame:
 
     Returns a DataFrame with ``ticker`` and ``latest_price`` columns.
     """
-    if price_data.empty:
-        return pd.DataFrame(columns=["ticker", "latest_price"])
 
-    numeric = price_data.select_dtypes("number")
-    if numeric.empty:
-        return pd.DataFrame(columns=["ticker", "latest_price"])
-
-    latest = numeric.ffill().iloc[-1].dropna()
-    result = latest.rename_axis("ticker").reset_index(name="latest_price")
-    result["ticker"] = result["ticker"].astype(str).str.strip()
-    return result
+    return latest_prices_from_frame(price_data)
 
 
 def render_execution_tab(
@@ -189,7 +181,7 @@ def render_execution_tab(
     col1, col2 = st.columns([3, 2])
 
     with col1:
-        st.markdown("#### 1️⃣ Portfolio Holdings")
+        st.markdown("#### Portfolio holdings")
         holdings_file = st.file_uploader(
             "Upload broker-exported CSV",
             type=["csv"],
@@ -214,7 +206,7 @@ def render_execution_tab(
                 holdings_file = None
 
     with col2:
-        st.markdown("#### 2️⃣ New Cash")
+        st.markdown("#### New contribution")
         new_cash = st.number_input(
             "Monthly contribution ($)",
             min_value=0.0,
@@ -225,10 +217,11 @@ def render_execution_tab(
         )
 
     # ── Row 2: Target Weights ───────────────────────────────────────────
-    st.markdown("#### 3️⃣ Target Weights")
+    st.markdown("#### Target weights")
     weights_mode = st.radio(
         "Source",
         ["Pre-computed portfolio", "Upload CSV", "Equal weight"],
+        index=2,
         horizontal=True,
         key="exec_weights_mode",
         help="Pre-computed: uses saved optimiser output. Upload: your own weights CSV.",
@@ -284,8 +277,7 @@ def render_execution_tab(
     )
     if weights_mode != "Pre-computed portfolio" and not has_price_data:
         st.warning(
-            "⚠️ No price data loaded. Either go to the **Analytics** tab "
-            "to download prices, or upload a latest-prices CSV below."
+            "Load price history in **Research**, or upload a latest-prices CSV below."
         )
         prices_upload = st.file_uploader(
             "Upload latest prices CSV (ticker, latest_price)",
@@ -311,7 +303,7 @@ def render_execution_tab(
                 st.error(f"Could not parse prices: {exc}")
 
     # ── Row 3: Execution Settings ───────────────────────────────────────
-    with st.expander("⚙️ Execution Settings", expanded=False):
+    with st.expander("Execution settings", expanded=False):
         cfg_col1, cfg_col2 = st.columns(2)
 
         with cfg_col1:
@@ -363,7 +355,7 @@ def render_execution_tab(
             st.info("Upload a weights CSV or switch to another weights source.")
 
     if st.button(
-        "🚀 Run Rebalance Plan",
+        "Review contribution plan",
         type="primary",
         width="stretch",
         disabled=not can_run,

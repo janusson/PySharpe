@@ -13,6 +13,7 @@ from .estimators import (
     ensure_strictly_psd,
     prepare_returns,
 )
+from .expected_returns import DEFAULT_SHRINKAGE_FLOOR
 from .hrp import HierarchicalRiskParity
 from .models import OptimisationPerformance, OptimisationResult, PortfolioWeights
 from .sharpe_optimizer import SharpeOptimizer, SharpeOptimizerConfig
@@ -46,6 +47,7 @@ __all__ = [
     "blend_views",
     "build_views_uncertainty",
     "compute_implied_returns",
+    "DEFAULT_SHRINKAGE_FLOOR",
     "compute_linear_shrinkage",
     "compute_nonlinear_shrinkage",
     "ensure_strictly_psd",

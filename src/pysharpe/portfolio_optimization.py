@@ -21,8 +21,10 @@ from pysharpe.config import (
     get_settings,
     get_ticker_metadata,
 )
+from pysharpe.data.collated import collated_csv_path, load_collated_prices
 from pysharpe.data.fetcher import apply_fx_conversion
 from pysharpe.optimization.expected_returns import (
+    DEFAULT_SHRINKAGE_FLOOR,
     constant_expected_return,
     shrinkage_expected_return,
 )
@@ -85,24 +87,18 @@ def _cached_collated_prices(
     time_constraint: str | None,
     mtime: float,  # cache-busting key only — not used in the body
 ) -> pd.DataFrame:
-    csv_path = Path(collated_dir) / f"{portfolio_name}_collated.csv"
+    csv_path = collated_csv_path(collated_dir, portfolio_name)
     if not csv_path.exists():
         raise FileNotFoundError(
             f"Collated prices not found for {portfolio_name}: {csv_path}"
         )
 
-    frame = pd.read_csv(csv_path, parse_dates=True, index_col="Date")
-    if time_constraint:
-        frame = frame.sort_index()
-        frame = frame.loc[time_constraint:]
+    frame = load_collated_prices(csv_path, time_constraint=time_constraint)
 
     if frame.empty:
         raise ValueError(
             f"No data available for {portfolio_name} after applying constraint"
         )
-
-    if frame.isnull().values.any():
-        frame = frame.ffill()
 
     return frame
 
@@ -132,6 +128,46 @@ def _prepare_output_dir(path: Path) -> Path:
     target = Path(path).expanduser()
     target.mkdir(parents=True, exist_ok=True)
     return target
+
+
+def _prepare_prices(
+    prices: pd.DataFrame,
+    *,
+    base_currency: str,
+    empty_error: str | None = None,
+) -> tuple[pd.DataFrame, str, str, str]:
+    """Normalise a price frame for optimisation.
+
+    Drops rows with any missing quote, converts to *base_currency*, and
+    derives the optimisation window and the ticker whose history starts
+    latest (the limiting ticker).
+
+    Parameters
+    ----------
+    prices :
+        Raw price frame indexed by date with one column per ticker.
+    base_currency :
+        Target currency for the converted prices.
+    empty_error :
+        When given, raise ``ValueError`` with this message if no rows
+        survive the drop.
+
+    Returns
+    -------
+    tuple
+        The prepared frame, the limiting ticker, the start date, and the
+        end date (both ``YYYY-MM-DD``).
+    """
+
+    first_valid_dates = prices.apply(lambda col: col.first_valid_index())
+    limiting_ticker = str(first_valid_dates.idxmax())
+    prices = prices.dropna()
+    prices = apply_fx_conversion(prices, base_currency=base_currency)
+    if empty_error is not None and prices.empty:
+        raise ValueError(empty_error)
+    start_date = cast(pd.Timestamp, prices.index.min()).strftime("%Y-%m-%d")
+    end_date = cast(pd.Timestamp, prices.index.max()).strftime("%Y-%m-%d")
+    return prices, limiting_ticker, start_date, end_date
 
 
 def _plot_allocation(result: OptimisationResult, output_dir: Path) -> Path:
@@ -208,7 +244,7 @@ def optimise_portfolio(
     return_model: str = "shrinkage",
     base_currency: str = "CAD",
     max_weight: float = 1.0,
-    shrinkage_floor: float = 0.3,
+    shrinkage_floor: float = DEFAULT_SHRINKAGE_FLOOR,
     execution_config: ExecutionConfig | None = None,
     proxy_map: dict[str, dict[str, object]] | None = None,
 ) -> OptimisationResult:
@@ -294,7 +330,7 @@ def optimise_from_prices(
     return_model: str = "shrinkage",
     base_currency: str = "CAD",
     max_weight: float = 1.0,
-    shrinkage_floor: float = 0.3,
+    shrinkage_floor: float = DEFAULT_SHRINKAGE_FLOOR,
     execution_config: ExecutionConfig | None = None,
     proxy_map: dict[str, dict[str, object]] | None = None,
 ) -> OptimisationResult:
@@ -351,12 +387,10 @@ def optimise_from_prices(
                 f"Configuration missing for portfolio '{name}'. " + "; ".join(errors)
             )
 
-    first_valid_dates = prices.apply(lambda col: col.first_valid_index())
-    limiting_ticker = first_valid_dates.idxmax()
-    prices = prices.dropna()
-    prices = apply_fx_conversion(prices, base_currency=base_currency)
-    start_date = cast(pd.Timestamp, prices.index.min()).strftime("%Y-%m-%d")
-    end_date = cast(pd.Timestamp, prices.index.max()).strftime("%Y-%m-%d")
+    prices, limiting_ticker, start_date, end_date = _prepare_prices(
+        prices,
+        base_currency=base_currency,
+    )
 
     if category_map:
         try:
@@ -531,7 +565,7 @@ def _optimise_portfolio_impl(
     return_model: str,
     base_currency: str,
     max_weight: float = 1.0,
-    shrinkage_floor: float = 0.3,
+    shrinkage_floor: float = DEFAULT_SHRINKAGE_FLOOR,
     execution_config: ExecutionConfig | None = None,
     proxy_map: dict[str, dict[str, object]] | None = None,
 ) -> OptimisationResult:
@@ -613,19 +647,14 @@ def optimise_portfolio_for_sharpe(
             "For fewer assets, use direct manual allocation."
         )
 
-    first_valid_dates = prices.apply(lambda col: col.first_valid_index())
-    limiting_ticker = first_valid_dates.idxmax()  # Used for metadata
-    prices = prices.dropna()
-    prices = apply_fx_conversion(prices, base_currency=base_currency)
-
-    if prices.empty:
-        raise ValueError(
+    prices, limiting_ticker, start_date, end_date = _prepare_prices(
+        prices,
+        base_currency=base_currency,
+        empty_error=(
             f"No data available for {portfolio_name} after applying time constraint "
             "and dropping NaNs for Sharpe optimization."
-        )
-
-    start_date = cast(pd.Timestamp, prices.index.min()).strftime("%Y-%m-%d")
-    end_date = cast(pd.Timestamp, prices.index.max()).strftime("%Y-%m-%d")
+        ),
+    )
 
     # Initialize and run the SharpeOptimizer
     if config is None:

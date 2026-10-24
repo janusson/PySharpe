@@ -1,12 +1,7 @@
 """Streamlit interface for PySharpe analytics.
 
-Layout follows a quantitative workflow:
-
-- Sidebar: global inputs (tickers, date range, portfolio weights).
-- Tab 1: Portfolio Metrics & Comparison (vs. the 1/N equal-weight baseline).
-- Tab 2: Efficient Frontier (optimizer output and optimal weights).
-- Tab 3: DCA Simulation (fully decoupled from the optimization pipeline).
-- Tab 4: Raw Data & Logs (download summaries and diagnostic tables).
+Portfolio-first navigation separates saved holdings, contribution planning,
+and hypothetical price-history research. Market data is loaded explicitly.
 """
 
 from __future__ import annotations
@@ -25,6 +20,7 @@ except Exception:  # pragma: no cover - optional dependency
 import pysharpe.app.charts as _charts
 import pysharpe.app.data as _data
 import pysharpe.app.dca as _dca
+from pysharpe.analysis.portfolio_analytics import analyse_portfolio
 from pysharpe.app.analytics import (
     MetricResults,  # noqa: F401 - re-exported for tests
     compute_metrics,
@@ -52,7 +48,18 @@ from pysharpe.app.data import (
     select_price_data,
 )
 from pysharpe.app.dca import render_dca_projection as _render_dca_projection
+from pysharpe.app.portfolio_import import _render_import
+from pysharpe.app.portfolio_ui import render_portfolio_tab
 from pysharpe.app.rebalance_ui import render_execution_tab
+from pysharpe.app.workspace import (
+    _apply_style,
+    _holdings_download,
+    _page_header,
+    _render_overview,
+    _sidebar_navigation,
+)
+from pysharpe.data.portfolio import PortfolioRecord, PortfolioStore
+from pysharpe.exceptions import PySharpeError
 from pysharpe.visualization import simulate_dca  # noqa: F401 - re-exported for tests
 
 #: Default sidebar tickers — broad-market, CAD-denominated index ETFs.
@@ -332,7 +339,7 @@ def _build_download_state(tickers: tuple[str, ...]) -> tuple[str, dict[str, obje
 # ---------------------------------------------------------------------------
 
 
-def sidebar_controls() -> dict[str, object]:
+def sidebar_controls(*, fetch_requested: bool = True) -> dict[str, object]:
     """Compose global sidebar widgets (tickers, dates, weights).
 
     The price history is fetched first; the maximum overlapping date range
@@ -342,8 +349,8 @@ def sidebar_controls() -> dict[str, object]:
     stale slider state can leak between selections).
     """
 
-    st.sidebar.header("Data Input")
-    uploaded_file = st.sidebar.file_uploader("Upload CSV (optional)", type=["csv"])
+    st.sidebar.header("Research inputs")
+    uploaded_file = st.sidebar.file_uploader("Upload price history CSV", type=["csv"])
 
     state = st.session_state.get(_SS_DATA)
 
@@ -364,6 +371,16 @@ def sidebar_controls() -> dict[str, object]:
             or state.get("ticker_sig") != sig
             or state.get("source") != "download"
         ):
+            if not fetch_requested and not st.sidebar.button(
+                "Load price history", type="primary", width="stretch"
+            ):
+                return {
+                    "data": pd.DataFrame(),
+                    "price_data": pd.DataFrame(),
+                    "tickers": tickers,
+                    "custom_weights": {},
+                    "source": "none",
+                }
             sig, state = _build_download_state(tickers)
             st.session_state[_SS_DATA] = state
 
@@ -580,12 +597,6 @@ def _render_metrics_tab(controls: dict[str, object]) -> None:
         st.subheader("Performance Comparison")
         render_performance_comparison(price_data, custom_weights, cached=cached)
 
-    # Preserved secondary workflows (collapsed by default).
-    with st.expander("Portfolio Backtesting", expanded=False):
-        render_backtest_tab(cast(pd.DataFrame, controls["data"]))
-    with st.expander("Execution & Rebalancing", expanded=False):
-        render_execution_tab(price_data, default_cash=250.0)
-
 
 def _render_frontier_tab(controls: dict[str, object]) -> None:
     """Tab 2: Efficient Frontier — optimizer output and optimal weights."""
@@ -685,51 +696,120 @@ def _render_dca_tab() -> None:
     )
 
 
-def main() -> None:
-    """Launch the Streamlit dashboard."""
+def _research_controls_from_session() -> dict[str, object]:
+    """Read the last research view without triggering any download."""
+    controls = st.session_state.get("ps_research_controls")
+    if controls is not None:
+        return cast(dict[str, object], controls)
+    state = st.session_state.get(_SS_DATA, {})
+    prices = cast(pd.DataFrame, state.get("full_prices", pd.DataFrame()))
+    return {
+        "price_data": prices,
+        "custom_weights": equal_weight_allocation(list(prices.columns)),
+    }
 
-    st.set_page_config(page_title="PySharpe Analytics", layout="wide")
 
-    # Render the header before the first data fetch so the page is never
-    # blank while the full price history downloads.
-    st.title("PySharpe Interactive Dashboard")
-    st.write(
-        "Professional portfolio analytics for broad-market CAD ETFs: metrics, "
-        "mean-variance optimization, DCA simulation, and raw diagnostics."
+def _render_research_workspace() -> None:
+    """Run only the selected research tool; loading prices is explicit."""
+    controls = sidebar_controls(fetch_requested=False)
+    tool = st.radio(
+        "Research tool",
+        ["Comparison", "Efficient frontier", "Backtesting", "Data & exports"],
+        horizontal=True,
+        key="ps_research_tool",
+        label_visibility="collapsed",
     )
-
-    _sync_chart_stub()
-    controls = sidebar_controls()
-
-    price_data = cast(pd.DataFrame, controls.get("price_data", pd.DataFrame()))
-    prices = cast(pd.DataFrame, controls["data"])
-    if prices.empty or price_data.empty:
-        st.warning(
-            "No valid price data available for the selected tickers or file. "
-            "Please adjust your inputs."
+    prices = cast(pd.DataFrame, controls["price_data"])
+    if prices.empty:
+        st.info(
+            "Choose your ETFs and load price history, or upload a price CSV "
+            "in Research inputs to explore performance."
         )
         return
-
-    # ===================================================================
-    # Tab layout -- exactly four tabs
-    # ===================================================================
-    tab_metrics, tab_frontier, tab_dca, tab_raw = st.tabs(
-        [
-            "\U0001f4ca Portfolio Metrics & Comparison",
-            "\U0001f4c8 Efficient Frontier",
-            "\U0001f4b0 DCA Simulation",
-            "\U0001f6e0\ufe0f Raw Data & Logs",
-        ]
+    st.session_state["ps_research_controls"] = controls
+    st.caption(
+        "Research results describe hypothetical portfolios. They are separate "
+        "from saved holdings and your account's realised performance."
     )
-
-    with tab_raw:
-        _render_raw_data_tab(controls)
-    with tab_metrics:
+    if tool == "Comparison":
         _render_metrics_tab(controls)
-    with tab_frontier:
+    elif tool == "Efficient frontier":
         _render_frontier_tab(controls)
-    with tab_dca:
-        _render_dca_tab()
+    elif tool == "Backtesting":
+        render_backtest_tab(cast(pd.DataFrame, controls["data"]))
+    else:
+        _render_raw_data_tab(controls)
+
+
+def main() -> None:
+    """Launch the portfolio workspace without implicit network/solver calls."""
+    st.set_page_config(
+        page_title="PySharpe · Portfolio workspace", layout="wide", page_icon="📈"
+    )
+    _apply_style()
+    _sync_chart_stub()
+    store = PortfolioStore()
+    imported = st.session_state.get("ps_import_complete")
+    if imported in store.list_portfolios():
+        # Apply pending selection before the selectbox is instantiated.
+        st.session_state["ps_portfolio"] = imported
+    page, selected = _sidebar_navigation(store.list_portfolios())
+    record: PortfolioRecord | None = None
+    report = None
+    if selected:
+        try:
+            record = store.load(selected)
+            report = analyse_portfolio(record)
+        except (PySharpeError, OSError, ValueError) as exc:
+            st.error(f"Could not load this portfolio: {exc}")
+    _page_header(page, record)
+    controls = _research_controls_from_session()
+    prices = cast(pd.DataFrame, controls["price_data"])
+    weights = cast(dict[str, float], controls["custom_weights"])
+    if page == "Overview":
+        _render_overview(report, prices, weights)
+    elif page == "Holdings":
+        imported = st.session_state.pop("ps_import_complete", None)
+        if imported:
+            st.success(f"Saved portfolio: {imported}")
+        if report is not None:
+            render_portfolio_tab(selected, store=store, show_trade_costs=False)
+            _holdings_download(report)
+        else:
+            st.info(
+                "No saved portfolio yet. Import your holdings to see positions and costs."
+            )
+        _render_import(store, expanded=report is None)
+    elif page == "Contributions":
+        tool = st.radio(
+            "Planning tool",
+            ["Value averaging", "Growth projection", "Trading costs"],
+            horizontal=True,
+            key="ps_planning_tool",
+            label_visibility="collapsed",
+        )
+        if tool == "Value averaging":
+            st.caption(
+                "Review a contribution plan using the existing value-averaging allocator."
+            )
+            render_execution_tab(prices, default_cash=250.0)
+        elif tool == "Growth projection":
+            _render_dca_tab()
+        elif record is not None and report is not None:
+            from pysharpe.app.portfolio_ui import _render_trade_costs
+
+            _render_trade_costs(
+                report, st, {item.ticker: item.currency for item in record.instruments}
+            )
+        else:
+            st.info("Select a saved portfolio to estimate contribution trading costs.")
+    else:
+        _render_research_workspace()
+    st.sidebar.caption("Long-term investing. Every dollar has a purpose.")
+    st.divider()
+    st.caption(
+        "PySharpe · CAD ETF analytics · Snapshots and estimates are labelled at source."
+    )
 
 
 if __name__ == "__main__":

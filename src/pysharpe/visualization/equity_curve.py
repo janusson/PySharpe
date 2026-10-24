@@ -38,11 +38,7 @@ def plot_equity_curves(
     Returns:
         axes (matplotlib.axes.Axes): Matplotlib axes containing the plot.
     """
-    if ax is None:
-        plt = viz_utils.require_matplotlib()
-        _, ax = plt.subplots(figsize=(10, 6))
-    else:
-        plt = viz_utils.require_matplotlib()
+    ax, plt = viz_utils.resolve_axes(ax, figsize=(10, 6))
 
     # Align indexes if possible, though matplotlib handles it gracefully usually
     ax.plot(
@@ -111,11 +107,7 @@ def plot_comparative_returns(
     """
     import pandas as pd
 
-    if ax is None:
-        plt = viz_utils.require_matplotlib()
-        _, ax = plt.subplots(figsize=(10, 6))
-    else:
-        plt = viz_utils.require_matplotlib()
+    ax, plt = viz_utils.resolve_axes(ax, figsize=(10, 6))
 
     # Pull max available Adj Close for each ticker.
     price_series: dict[str, pd.Series] = {}
@@ -142,37 +134,68 @@ def plot_comparative_returns(
     if common_data.empty:
         raise ValueError("No overlapping date range across the requested tickers.")
 
-    # Normalize to cumulative percentage returns from the common inception date.
+    if title is None:
+        start_date = common_data.index[0].strftime("%Y-%m-%d")
+        title = f"Cumulative Returns from {start_date}"
+
+    _plot_cumulative_returns(
+        ax,
+        common_data,
+        title=title,
+        linewidth=2,
+        legend_kwargs={},
+    )
+
+    if show:
+        plt.show()
+
+    return ax
+
+
+def _plot_cumulative_returns(
+    ax: Axes,
+    common_data: pd.DataFrame,
+    *,
+    title: str,
+    linewidth: float,
+    legend_kwargs: dict[str, object],
+) -> None:
+    """Draw cumulative percentage returns for every column of *common_data*.
+
+    Parameters
+    ----------
+    ax :
+        Axes to draw onto.
+    common_data :
+        Aligned price frame indexed by date with one column per ticker.
+    title :
+        Plot title.
+    linewidth :
+        Line width used for each series.
+    legend_kwargs :
+        Keyword arguments forwarded to ``Axes.legend``.
+    """
+
     cumulative_returns = (common_data / common_data.iloc[0] - 1) * 100
 
-    # Plot each ticker.
     for ticker in cumulative_returns.columns:
         ax.plot(
             cumulative_returns.index,
             cumulative_returns[ticker].values,  # pyright: ignore[reportArgumentType]
             label=ticker,
-            linewidth=2,
+            linewidth=linewidth,
         )
 
     ax.set_xlabel("Date", fontweight="bold")
     ax.set_ylabel("Cumulative Return (%)", fontweight="bold")
-
-    if title is None:
-        start_date = common_data.index[0].strftime("%Y-%m-%d")
-        title = f"Cumulative Returns from {start_date}"
     ax.set_title(title, fontweight="bold")
 
     # Format y-axis as percentage and add a 0 % reference line.
     ax.yaxis.set_major_formatter(FuncFormatter(lambda x, p: f"{x:+.0f}%"))
     ax.axhline(y=0, color="gray", linewidth=0.5, linestyle="--")
 
-    ax.legend()
+    ax.legend(**legend_kwargs)
     ax.grid(True, alpha=0.3)
-
-    if show:
-        plt.show()
-
-    return ax
 
 
 def plot_holdings_history(
@@ -212,11 +235,7 @@ def plot_holdings_history(
     if collated_prices.empty:
         raise PySharpeError("Collated price data is empty — nothing to plot.")
 
-    if ax is None:
-        plt = viz_utils.require_matplotlib()
-        _, ax = plt.subplots(figsize=(12, 7))
-    else:
-        plt = viz_utils.require_matplotlib()
+    ax, plt = viz_utils.resolve_axes(ax, figsize=(12, 7))
 
     # Find the intersection where *all* tickers have data.
     common_data = collated_prices.dropna()
@@ -253,20 +272,6 @@ def plot_holdings_history(
             f"meaningful view). Each ticker's available range:\n" + "\n".join(ranges)
         )
 
-    # Normalize to cumulative percentage returns from the common inception.
-    cumulative_returns = (common_data / common_data.iloc[0] - 1) * 100
-
-    for ticker in cumulative_returns.columns:
-        ax.plot(
-            cumulative_returns.index,
-            cumulative_returns[ticker].values,  # pyright: ignore[reportArgumentType]
-            label=ticker,
-            linewidth=1.5,
-        )
-
-    ax.set_xlabel("Date", fontweight="bold")
-    ax.set_ylabel("Cumulative Return (%)", fontweight="bold")
-
     if title is None:
         start_date = common_data.index[0].strftime("%Y-%m-%d")
         end_date = common_data.index[-1].strftime("%Y-%m-%d")
@@ -275,14 +280,14 @@ def plot_holdings_history(
             f"Holdings History — Cumulative Returns from {start_date} "
             f"to {end_date} ({ticker_count} tickers)"
         )
-    ax.set_title(title, fontweight="bold")
 
-    # Format y-axis as percentage.
-    ax.yaxis.set_major_formatter(FuncFormatter(lambda x, p: f"{x:+.0f}%"))
-    ax.axhline(y=0, color="gray", linewidth=0.5, linestyle="--")
-
-    ax.legend(loc="best", frameon=True, fontsize=8)
-    ax.grid(True, alpha=0.3)
+    _plot_cumulative_returns(
+        ax,
+        common_data,
+        title=title,
+        linewidth=1.5,
+        legend_kwargs={"loc": "best", "frameon": True, "fontsize": 8},
+    )
 
     if show:
         plt.show()

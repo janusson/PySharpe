@@ -5,9 +5,11 @@ repo_url: https://github.com/janusson/PySharpe/
 repo_name: janusson/PySharpe
 edit_uri: edit/main/docs/
 
-# The superpowers/plan notes are working files, not published pages.
+# The superpowers/plan notes and the portfolio-analytics implementation
+# contract are working files, not published pages.
 exclude_docs: |
   superpowers/**
+  PORTFOLIO_ANALYTICS_PLAN.md
 
 theme:
   name: material
@@ -54,6 +56,7 @@ nav:
   - Architecture: architecture.md
   - Data Flow: flowchart.md
   - Test Map: TEST_MAP.md
+  - Portfolio Analytics: portfolio_analytics.md
   - Gotchas: GOTCHAS.md
   - Benchmarks: benchmarks.md
   - Proxy Mapping: proxies.md

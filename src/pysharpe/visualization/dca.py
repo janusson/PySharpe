@@ -119,11 +119,7 @@ def plot_dca_projection(
         <AxesSubplot: ...>
     """
 
-    if ax is None:
-        plt = viz_utils.require_matplotlib()
-        _, ax = plt.subplots()
-    else:
-        plt = viz_utils.require_matplotlib()
+    ax, plt = viz_utils.resolve_axes(ax)
 
     ax.plot(
         projection.months,

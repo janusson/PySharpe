@@ -126,6 +126,19 @@ class TestAssetTaxCharacteristics:
         with pytest.raises(ValueError, match="MER"):
             AssetTaxCharacteristics("X", dividend_yield=0.02, mer=-0.001)
 
+    def test_rejects_income_fractions_outside_unit_interval(self):
+        with pytest.raises(ValueError, match=r"between 0 and 1"):
+            AssetTaxCharacteristics(
+                "X",
+                dividend_yield=0.02,
+                income_frac_interest=-0.1,
+                income_frac_eligible_dividends=1.1,
+            )
+
+    def test_rejects_mer_at_or_above_ten_percent(self):
+        with pytest.raises(ValueError, match=r"decimal fraction below 0.10"):
+            AssetTaxCharacteristics("X", dividend_yield=0.02, mer=0.10)
+
     def test_rejects_income_fractions_not_sum_to_one(self):
         with pytest.raises(ValueError, match="sum to 1.0"):
             AssetTaxCharacteristics(

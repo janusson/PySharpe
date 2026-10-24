@@ -7,10 +7,12 @@ import logging
 from collections.abc import Mapping, MutableMapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 
 import pandas as pd
 
 from pysharpe.config import get_settings
+from pysharpe.data.frames import ffill_within_observed_range
 
 logger = logging.getLogger(__name__)
 
@@ -106,7 +108,7 @@ def apply_category_mapping(
     frame = prices.copy()
     frame = frame.sort_index()
     frame = frame.apply(pd.to_numeric, errors="coerce")
-    frame = frame.ffill().bfill()
+    frame = ffill_within_observed_range(cast("pd.DataFrame", frame))
 
     column_order: list[str] = []
     category_labels: list[str] = []
@@ -134,14 +136,22 @@ def apply_category_mapping(
 
     frame = frame.loc[:, column_order]
 
-    baseline = frame.iloc[0].replace(0, pd.NA)
-    normalised = frame.divide(baseline)
-    normalised = normalised.ffill().bfill()
-    normalised.iloc[0] = 1.0
+    baseline = pd.Series(
+        [
+            column.dropna().iloc[0] if column.notna().any() else float("nan")
+            for _, column in frame.items()
+        ],
+        index=frame.columns,
+    ).replace(0, pd.NA)
+    normalised: pd.DataFrame = frame.divide(baseline)
+    normalised = ffill_within_observed_range(normalised)
 
     ordered_categories = list(dict.fromkeys(category_labels))
     category_index = pd.Index(category_labels, name="Category")
-    grouped = normalised.T.groupby(category_index).mean().T
+    # ``groupby(...).mean()`` is typed as a wide union by pandas-stubs even
+    # though grouping a transposed frame by category always yields a frame.
+    category_means = cast("pd.DataFrame", normalised.T.groupby(category_index).mean())
+    grouped: pd.DataFrame = category_means.T
     grouped = grouped.reindex(columns=ordered_categories)
 
     groups_readonly = {key: tuple(value) for key, value in groups.items()}

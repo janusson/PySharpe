@@ -35,11 +35,8 @@ def plot_correlation_heatmap(
     """
     import seaborn as sns
 
-    plt = viz_utils.require_matplotlib()
-    if ax is None:
-        fig, ax = plt.subplots(figsize=(10, 8))
-    else:
-        fig = ax.figure
+    ax, plt = viz_utils.resolve_axes(ax, figsize=(10, 8))
+    fig = ax.figure
 
     # Calculate daily returns
     returns = prices.pct_change()

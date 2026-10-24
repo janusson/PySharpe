@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+### Portfolio analytics
+
+- **Persistent portfolio records** (`data/portfolio.py`): new `PortfolioRecord`
+  snapshot (holdings + instrument metadata + ETF look-through rows) with a
+  `Provenance` trail, plus a `PortfolioStore` that reads/writes JSON documents
+  at `data/portfolios/<name>.json` (`schema_version` + `artifact_version`,
+  unknown-key preservation).  The optimiser's CSV `PortfolioRepository` is
+  unchanged.
+- **Exposure & fund-cost engine** (`analysis/portfolio_analytics.py`):
+  `compute_exposures` aggregates geographic / asset-class / currency exposures
+  in value space with recursive ETF look-through, explicit `UNKNOWN` /
+  `UNCLASSIFIED` residuals, coverage reporting, negative-value exclusion, and
+  provenance-driven estimate/staleness flags.  `compute_fund_costs` reports
+  `weighted_mer_known`, `weighted_mer_lower_bound`, and
+  `estimated_expense_lower_bound` with an explicit `unknown_weight`;
+  `analyse_portfolio` bundles both into one report with an `inputs_hash`.
+- **Trade-cost estimation & MER double-count guard** (`execution/costs.py`):
+  `TradeCostModel` / `estimate_order_costs` estimate commission, FX, spread
+  (half per side), and slippage with a `zero_cost_assumed` flag;
+  `deduct_recurring_expense` enforces a `FeeBasis` so a MER is never subtracted
+  from an already net-of-expense series.
+- **CLI** (`pysharpe portfolio import | show | costs`) and a **collapsed-by-
+  default dashboard expander** (`app/portfolio_ui.py`) both build the same
+  `analyse_portfolio` report.
+- **Docs**: new `docs/portfolio_analytics.md` conventions page; `TEST_MAP.md`
+  and `GOTCHAS.md` updated.
+
 ## v1.0.0 (2026-08-19)
 
 First production release.

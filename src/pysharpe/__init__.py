@@ -169,6 +169,7 @@ _EXPORT_MAP: dict[str, tuple[str, str]] = {
     "RebalancePlan": ("pysharpe.execution.rebalance", "RebalancePlan"),
     "build_rebalance_plan": ("pysharpe.execution.rebalance", "build_rebalance_plan"),
     "format_rebalance_plan": ("pysharpe.execution.rebalance", "format_rebalance_plan"),
+    "run_rebalance": ("pysharpe.execution.rebalance", "run_rebalance"),
     # Execution / brokerage export
     "Brokerage": ("pysharpe.execution.brokerage", "Brokerage"),
     "BrokerageExportConfig": ("pysharpe.execution.brokerage", "BrokerageExportConfig"),
@@ -321,6 +322,94 @@ _EXPORT_MAP: dict[str, tuple[str, str]] = {
         "pysharpe.validation.sample_size",
         "calculate_min_btl",
     ),
+    # Portfolio records and persistent store
+    "Provenance": ("pysharpe.data.portfolio", "Provenance"),
+    "ClassificationRecord": ("pysharpe.data.portfolio", "ClassificationRecord"),
+    "ExpenseRate": ("pysharpe.data.portfolio", "ExpenseRate"),
+    "InstrumentRecord": ("pysharpe.data.portfolio", "InstrumentRecord"),
+    "ConstituentHolding": ("pysharpe.data.portfolio", "ConstituentHolding"),
+    "Holding": ("pysharpe.data.portfolio", "Holding"),
+    "PortfolioRecord": ("pysharpe.data.portfolio", "PortfolioRecord"),
+    "PortfolioStore": ("pysharpe.data.portfolio", "PortfolioStore"),
+    "instruments_from_mappings": (
+        "pysharpe.data.portfolio",
+        "instruments_from_mappings",
+    ),
+    "load_portfolio_metadata": (
+        "pysharpe.data.portfolio",
+        "load_portfolio_metadata",
+    ),
+    # Portfolio analytics (exposures + fund costs)
+    "CategoryExposure": ("pysharpe.analysis.portfolio_analytics", "CategoryExposure"),
+    "ExposureReport": ("pysharpe.analysis.portfolio_analytics", "ExposureReport"),
+    "FundCostReport": ("pysharpe.analysis.portfolio_analytics", "FundCostReport"),
+    "HoldingCost": ("pysharpe.analysis.portfolio_analytics", "HoldingCost"),
+    "PortfolioAnalyticsReport": (
+        "pysharpe.analysis.portfolio_analytics",
+        "PortfolioAnalyticsReport",
+    ),
+    "analyse_portfolio": (
+        "pysharpe.analysis.portfolio_analytics",
+        "analyse_portfolio",
+    ),
+    "compute_exposures": (
+        "pysharpe.analysis.portfolio_analytics",
+        "compute_exposures",
+    ),
+    "compute_fund_costs": (
+        "pysharpe.analysis.portfolio_analytics",
+        "compute_fund_costs",
+    ),
+    # Trade costs and the recurring-expense double-count guard
+    "FeeBasis": ("pysharpe.execution.costs", "FeeBasis"),
+    "TradeCostModel": ("pysharpe.execution.costs", "TradeCostModel"),
+    "TradeCostReport": ("pysharpe.execution.costs", "TradeCostReport"),
+    "OrderCostEstimate": ("pysharpe.execution.costs", "OrderCostEstimate"),
+    "estimate_order_costs": ("pysharpe.execution.costs", "estimate_order_costs"),
+    "estimate_plan_costs": ("pysharpe.execution.costs", "estimate_plan_costs"),
+    "deduct_recurring_expense": (
+        "pysharpe.execution.costs",
+        "deduct_recurring_expense",
+    ),
+    # Shared price-frame helpers
+    "ffill_within_observed_range": (
+        "pysharpe.data.frames",
+        "ffill_within_observed_range",
+    ),
+    "latest_prices_from_frame": (
+        "pysharpe.data.frames",
+        "latest_prices_from_frame",
+    ),
+    # Shared collated-price loader
+    "collated_csv_path": ("pysharpe.data.collated", "collated_csv_path"),
+    "load_collated_prices": ("pysharpe.data.collated", "load_collated_prices"),
+    # Shared holdings parser
+    "parse_holdings_mapping": ("pysharpe.execution.holdings", "parse_holdings_mapping"),
+    "HoldingsErrorMessages": ("pysharpe.execution.holdings", "HoldingsErrorMessages"),
+    "CLI_ERROR_MESSAGES": ("pysharpe.execution.holdings", "CLI_ERROR_MESSAGES"),
+    "DOMAIN_ERROR_MESSAGES": ("pysharpe.execution.holdings", "DOMAIN_ERROR_MESSAGES"),
+    # Shared ACB pool arithmetic
+    "add_to_pool": ("pysharpe.execution.acb_pool", "add_to_pool"),
+    "ensure_sellable": ("pysharpe.execution.acb_pool", "ensure_sellable"),
+    "reduce_pool_for_sale": ("pysharpe.execution.acb_pool", "reduce_pool_for_sale"),
+    "unrealized_gain_loss": ("pysharpe.execution.acb_pool", "unrealized_gain_loss"),
+    "validate_initial_position": (
+        "pysharpe.execution.acb_pool",
+        "validate_initial_position",
+    ),
+    # Harmonized comparison-pipeline contract
+    "DEFAULT_RISK_FREE_RATE": (
+        "pysharpe.analysis.harmonized",
+        "DEFAULT_RISK_FREE_RATE",
+    ),
+    "DEFAULT_SHRINKAGE_FLOOR": (
+        "pysharpe.analysis.harmonized",
+        "DEFAULT_SHRINKAGE_FLOOR",
+    ),
+    "apply_account_drag": (
+        "pysharpe.analysis.harmonized",
+        "apply_account_drag",
+    ),
 }
 
 _EXPORT_MAP.update(_METRIC_EXPORTS)
@@ -355,11 +444,24 @@ def __dir__() -> list[str]:  # pragma: no cover - proxy to improve discoverabili
 
 if TYPE_CHECKING:  # pragma: no cover - import for static analysis only
     from pysharpe.analysis import (  # noqa: F401
+        DEFAULT_RISK_FREE_RATE,
+        DEFAULT_SHRINKAGE_FLOOR,
+        apply_account_drag,
         apply_category_mapping,
         load_category_map,
     )
     from pysharpe.analysis.comparison import (  # noqa: F401
         compare_two_funds,
+    )
+    from pysharpe.analysis.portfolio_analytics import (  # noqa: F401
+        CategoryExposure,
+        ExposureReport,
+        FundCostReport,
+        HoldingCost,
+        PortfolioAnalyticsReport,
+        analyse_portfolio,
+        compute_exposures,
+        compute_fund_costs,
     )
     from pysharpe.config import (  # noqa: F401
         AccountType,
@@ -369,6 +471,26 @@ if TYPE_CHECKING:  # pragma: no cover - import for static analysis only
         calculate_withholding_tax_rate,
         get_ticker_metadata,
         load_execution_config,
+    )
+    from pysharpe.data.collated import (  # noqa: F401
+        collated_csv_path,
+        load_collated_prices,
+    )
+    from pysharpe.data.frames import (  # noqa: F401
+        ffill_within_observed_range,
+        latest_prices_from_frame,
+    )
+    from pysharpe.data.portfolio import (  # noqa: F401
+        ClassificationRecord,
+        ConstituentHolding,
+        ExpenseRate,
+        Holding,
+        InstrumentRecord,
+        PortfolioRecord,
+        PortfolioStore,
+        Provenance,
+        instruments_from_mappings,
+        load_portfolio_metadata,
     )
     from pysharpe.data_collector import (  # noqa: F401
         PortfolioTickerReader,
@@ -387,6 +509,13 @@ if TYPE_CHECKING:  # pragma: no cover - import for static analysis only
         ExecutionConfigError,
         PySharpeError,
     )
+    from pysharpe.execution.acb_pool import (  # noqa: F401
+        add_to_pool,
+        ensure_sellable,
+        reduce_pool_for_sale,
+        unrealized_gain_loss,
+        validate_initial_position,
+    )
     from pysharpe.execution.allocator import (  # noqa: F401
         AllocationConfig,
         allocate_contribution,
@@ -403,10 +532,26 @@ if TYPE_CHECKING:  # pragma: no cover - import for static analysis only
         allocate_contribution_cash_flow,
         evaluate_taxable_rebalance,
     )
+    from pysharpe.execution.costs import (  # noqa: F401
+        FeeBasis,
+        OrderCostEstimate,
+        TradeCostModel,
+        TradeCostReport,
+        deduct_recurring_expense,
+        estimate_order_costs,
+        estimate_plan_costs,
+    )
+    from pysharpe.execution.holdings import (  # noqa: F401
+        CLI_ERROR_MESSAGES,
+        DOMAIN_ERROR_MESSAGES,
+        HoldingsErrorMessages,
+        parse_holdings_mapping,
+    )
     from pysharpe.execution.rebalance import (  # noqa: F401
         RebalancePlan,
         build_rebalance_plan,
         format_rebalance_plan,
+        run_rebalance,
     )
     from pysharpe.execution.tax_tracker import (  # noqa: F401
         ACBPosition,

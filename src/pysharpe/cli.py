@@ -6,21 +6,44 @@ import argparse
 import json
 import sys
 from collections.abc import Iterable, Sequence
+from datetime import date
 from pathlib import Path
 
 import pandas as pd
 
 from pysharpe import data_collector, workflows
 from pysharpe.analysis import load_category_map
+from pysharpe.analysis.portfolio_analytics import (
+    PortfolioAnalyticsReport,
+    analyse_portfolio,
+    compute_fund_costs,
+)
 from pysharpe.config import ExecutionConfig, get_settings, load_execution_config
 from pysharpe.data import PortfolioRepository
+from pysharpe.data.portfolio import (
+    ConstituentHolding,
+    Holding,
+    InstrumentRecord,
+    PortfolioRecord,
+    PortfolioStore,
+    load_portfolio_metadata,
+)
 from pysharpe.exceptions import PySharpeError
 from pysharpe.execution.allocator import (
     AllocationConfig,
     allocate_contribution,
     score_opportunities,
 )
-from pysharpe.execution.rebalance import build_rebalance_plan, format_rebalance_plan
+from pysharpe.execution.costs import (
+    TradeCostModel,
+    estimate_order_costs,
+)
+from pysharpe.execution.holdings import CLI_ERROR_MESSAGES, parse_holdings_mapping
+from pysharpe.execution.rebalance import (
+    add_rebalance_arguments,
+    rename_holdings_columns,
+    run_rebalance,
+)
 from pysharpe.optimization.bayesian import BayesianOptimizer
 from pysharpe.optimization.models import OptimisationResult
 from pysharpe.visualization import plot_dca_projection, simulate_dca
@@ -411,37 +434,13 @@ def _parse_holdings_json(raw: str) -> dict[str, float]:
 
     Raises
     ------
-    ValueError
+    DataValidationError
         If the payload is not a valid non-empty ticker-to-number mapping.
+    DataIngestionError
+        If the holdings JSON file cannot be read.
     """
 
-    candidate = Path(raw).expanduser()
-    payload = candidate.read_text(encoding="utf-8") if candidate.exists() else raw
-    data = json.loads(payload)
-    if not isinstance(data, dict):
-        raise ValueError("Holdings JSON must be an object mapping ticker to value.")
-
-    parsed: dict[str, float] = {}
-    for ticker, value in data.items():
-        clean_ticker = str(ticker).strip()
-        if not clean_ticker:
-            continue
-
-        try:
-            numeric = float(value)
-        except (ValueError, TypeError):
-            numeric = float("nan")
-        if pd.isna(numeric):
-            raise ValueError(f"Invalid holdings value for ticker {clean_ticker}.")
-        if numeric < 0:
-            raise ValueError(
-                f"Holdings value cannot be negative for ticker {clean_ticker}."
-            )
-        parsed[clean_ticker] = float(numeric)
-
-    if not parsed:
-        raise ValueError("Holdings JSON did not contain any valid ticker entries.")
-    return parsed
+    return parse_holdings_mapping(raw, messages=CLI_ERROR_MESSAGES)
 
 
 def _handle_rebalance(args: argparse.Namespace) -> int:
@@ -463,7 +462,7 @@ def _handle_rebalance(args: argparse.Namespace) -> int:
     if args.holdings_json:
         try:
             holdings_mapping = _parse_holdings_json(args.holdings_json)
-        except (OSError, json.JSONDecodeError, ValueError) as exc:
+        except (OSError, PySharpeError) as exc:
             print(f"Error: {exc}")
             return 1
 
@@ -471,8 +470,8 @@ def _handle_rebalance(args: argparse.Namespace) -> int:
     proxy_map = get_settings().proxy_map
 
     try:
-        plan = build_rebalance_plan(
-            args.portfolio,
+        rendered = run_rebalance(
+            portfolio_name=args.portfolio,
             new_cash=args.new_cash,
             holdings_csv=args.holdings_csv,
             holdings_mapping=holdings_mapping,
@@ -481,13 +480,252 @@ def _handle_rebalance(args: argparse.Namespace) -> int:
             config_path=args.config,
             execution_config=execution_config,
             proxy_map=proxy_map,
+            include_zero_buys=args.include_zero_buys,
         )
     except (FileNotFoundError, OSError, ValueError, PySharpeError) as exc:
         print(f"Error: {exc}")
         return 1
 
-    print(format_rebalance_plan(plan, include_zero_buys=args.include_zero_buys))
+    print(rendered)
     return 0
+
+
+def format_portfolio_report(
+    report: PortfolioAnalyticsReport,
+    *,
+    taxonomies: Sequence[str] | None = None,
+) -> str:
+    """Render a :class:`PortfolioAnalyticsReport` as plain text."""
+
+    exposures = report.exposures
+    lines: list[str] = [
+        f"Portfolio: {report.portfolio_name} ({report.base_currency})",
+        f"As of: {report.as_of.isoformat() if report.as_of else 'unspecified'}",
+        f"Total value: ${exposures.total_value:,.2f}",
+    ]
+    if exposures.negative_value_excluded:
+        lines.append(
+            f"Excluded negative value: ${exposures.negative_value_excluded:,.2f} "
+            "(shorts are out of scope)"
+        )
+    lines.append(f"Inputs hash: {report.inputs_hash}")
+    lines.append("")
+
+    selected = list(taxonomies) if taxonomies else list(exposures.by_taxonomy)
+    for taxonomy in selected:
+        categories = exposures.categories(taxonomy)
+        if not categories:
+            continue
+        lines.append(f"{taxonomy}:")
+        lines.append(f"  {'Category':<22}{'Weight':>10}{'Value (CAD)':>16}  Flags")
+        for exposure in categories:
+            flags = []
+            if exposure.is_estimate:
+                flags.append("estimate")
+            if exposure.stale:
+                flags.append("stale")
+            lines.append(
+                f"  {exposure.category:<22}{exposure.weight:>10.4%}"
+                f"{exposure.dollar_value:>16,.2f}  {','.join(flags)}"
+            )
+        lines.append(
+            f"  coverage={exposures.coverage.get(taxonomy, 0.0):.2%}"
+            f"  invested={exposures.invested_weight:.2%}"
+        )
+        lines.append("")
+
+    costs = report.fund_costs
+    mer_known = (
+        "UNKNOWN"
+        if costs.weighted_mer_known is None
+        else f"{costs.weighted_mer_known:.6%}"
+    )
+    lines.append("Fund costs (estimate from stated rates and values):")
+    lines.append(f"  weighted_mer_known:            {mer_known}")
+    lines.append(
+        f"  weighted_mer_lower_bound:      {costs.weighted_mer_lower_bound:.6%}"
+    )
+    lines.append(
+        "  estimated_expense_lower_bound: "
+        f"${costs.estimated_expense_lower_bound:,.2f}/yr"
+    )
+    lines.append(
+        f"  known_weight={costs.known_weight:.2%}"
+        f"  unknown_weight={costs.unknown_weight:.2%}"
+        f"  is_lower_bound={costs.is_lower_bound}"
+    )
+    for row in costs.holdings:
+        mer = "UNKNOWN" if row.mer is None else f"{row.mer:.4%}"
+        expense = (
+            "—"
+            if row.estimated_annual_expense is None
+            else f"${row.estimated_annual_expense:,.2f}"
+        )
+        lines.append(
+            f"    {row.ticker:<12}{row.weight:>8.2%}  MER {mer:>9}  expense {expense}"
+        )
+    return "\n".join(lines)
+
+
+def _holdings_from_frame(frame: pd.DataFrame) -> tuple[Holding, ...]:
+    """Build :class:`Holding` rows from a canonicalised holdings frame."""
+
+    frame = rename_holdings_columns(frame)
+    if "current_value" not in frame.columns:
+        raise PySharpeError(
+            "Holdings must include a value column (current_value/value/market_value). "
+            "Share-only exports are not supported by 'portfolio import' yet."
+        )
+    has_shares = "shares" in frame.columns
+    has_account = "account" in frame.columns
+    holdings: list[Holding] = []
+    for row in frame.to_dict(orient="records"):
+        ticker = str(row.get("ticker", "")).strip()
+        if not ticker:
+            raise PySharpeError("Holdings contain a row without a ticker")
+        value = pd.to_numeric(pd.Series([row["current_value"]]), errors="coerce").iloc[
+            0
+        ]
+        if pd.isna(value):
+            raise PySharpeError(f"Invalid market value for {ticker!r}")
+        shares: float | None = None
+        if has_shares and not pd.isna(row.get("shares")):
+            shares = float(row["shares"])
+        account: str | None = None
+        if has_account and row.get("account"):
+            account = str(row["account"]).strip()
+        holdings.append(
+            Holding(
+                ticker=ticker,
+                market_value=float(value),
+                shares=shares,
+                account=account,
+                is_cash=ticker.upper() == "CASH",
+            )
+        )
+    return tuple(holdings)
+
+
+def _handle_portfolio_import(args: argparse.Namespace) -> int:
+    store = PortfolioStore()
+    try:
+        frame = pd.read_csv(Path(args.holdings).expanduser())
+        holdings = _holdings_from_frame(frame)
+    except (OSError, PySharpeError, pd.errors.EmptyDataError) as exc:
+        print(f"Error: {exc}")
+        return 1
+
+    instruments: tuple[InstrumentRecord, ...] = ()
+    constituents: tuple[ConstituentHolding, ...] = ()
+    metadata_path = args.instruments
+    if metadata_path is None:
+        default_metadata = Path("portfolio_config.json")
+        metadata_path = default_metadata if default_metadata.exists() else None
+    if metadata_path is not None:
+        try:
+            instruments, constituents = load_portfolio_metadata(
+                metadata_path, as_of=args.as_of
+            )
+        except PySharpeError as exc:
+            print(f"Error: {exc}")
+            return 1
+
+    record = PortfolioRecord(
+        name=args.portfolio,
+        as_of=args.as_of,
+        holdings=holdings,
+        instruments=instruments,
+        constituents=constituents,
+    )
+    path = store.save(record)
+    print(
+        f"Saved portfolio {record.name!r} with {len(record.holdings)} holdings "
+        f"and {len(record.instruments)} instruments to {path}"
+    )
+    return 0
+
+
+def _handle_portfolio_show(args: argparse.Namespace) -> int:
+    store = PortfolioStore()
+    try:
+        record = store.load(args.portfolio)
+        report = analyse_portfolio(record)
+    except (FileNotFoundError, PySharpeError) as exc:
+        print(f"Error: {exc}")
+        return 1
+    taxonomies = (args.taxonomy,) if args.taxonomy else None
+    print(format_portfolio_report(report, taxonomies=taxonomies))
+    return 0
+
+
+def _handle_portfolio_costs(args: argparse.Namespace) -> int:
+    store = PortfolioStore()
+    try:
+        record = store.load(args.portfolio)
+    except (FileNotFoundError, PySharpeError) as exc:
+        print(f"Error: {exc}")
+        return 1
+
+    costs = compute_fund_costs(record)
+    mer_known = (
+        "UNKNOWN"
+        if costs.weighted_mer_known is None
+        else f"{costs.weighted_mer_known:.6%}"
+    )
+    print(f"Fund costs for {record.name!r} ({record.base_currency}):")
+    print(f"  weighted_mer_known:            {mer_known}")
+    print(f"  weighted_mer_lower_bound:      {costs.weighted_mer_lower_bound:.6%}")
+    print(
+        "  estimated_annual_expense:      "
+        f"${costs.estimated_expense_lower_bound:,.2f}/yr"
+    )
+    print(
+        f"  known_weight={costs.known_weight:.2%} "
+        f"unknown_weight={costs.unknown_weight:.2%} "
+        f"is_lower_bound={costs.is_lower_bound}"
+    )
+
+    if args.orders:
+        try:
+            orders = pd.read_csv(Path(args.orders).expanduser())
+        except OSError as exc:
+            print(f"Error: {exc}")
+            return 1
+        model = TradeCostModel(
+            commission_per_order=args.commission,
+            fx_fee_bps=args.fx_fee_bps,
+            spread_pct=args.spread_bps / 10_000.0,
+            slippage_pct=args.slippage_bps / 10_000.0,
+        )
+        try:
+            report = estimate_order_costs(orders, model)
+        except PySharpeError as exc:
+            print(f"Error: {exc}")
+            return 1
+        print("")
+        print(
+            "Estimated trading costs (projection, not recorded charges):"
+            + ("  [zero-cost assumption]" if report.zero_cost_assumed else "")
+        )
+        for estimate in report.estimates:
+            print(
+                f"    {estimate.ticker:<12} notional ${estimate.notional:>12,.2f}"
+                f"  cost ${estimate.total_cost:,.2f}"
+            )
+        print(f"  total estimated cost: ${report.total_cost:,.2f}")
+    return 0
+
+
+def _handle_portfolio(args: argparse.Namespace) -> int:
+    action = args.portfolio_action
+    if action == "import":
+        return _handle_portfolio_import(args)
+    if action == "show":
+        return _handle_portfolio_show(args)
+    if action == "costs":
+        return _handle_portfolio_costs(args)
+    print(f"Unknown portfolio action: {action}")
+    return 1
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -529,71 +767,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "rebalance",
         help="Build buy orders from saved optimisation outputs and current holdings.",
     )
-    rebalance.add_argument(
-        "--portfolio",
-        required=True,
-        help=(
-            "Portfolio name whose <portfolio>_weights.txt and "
-            "<portfolio>_collated.csv will be used."
-        ),
-    )
-    rebalance_holdings = rebalance.add_mutually_exclusive_group(required=True)
-    rebalance_holdings.add_argument(
-        "--holdings-csv",
-        type=Path,
-        help=(
-            "CSV containing a ticker column and either "
-            "current_value/total_value or shares."
-        ),
-    )
-    rebalance_holdings.add_argument(
-        "--holdings-json",
-        help=(
-            "Inline JSON object or path to a JSON file mapping "
-            "ticker to value/share count."
-        ),
-    )
-    rebalance.add_argument(
-        "--holdings-kind",
-        choices=("value", "shares"),
-        help="Interpret holdings JSON values, or override CSV auto-detection.",
-    )
-    rebalance.add_argument(
-        "--new-cash",
-        type=float,
-        required=True,
-        help="Dollar amount of new capital to allocate.",
-    )
-    rebalance.add_argument(
-        "--export-dir",
-        type=Path,
-        help=(
-            "Directory containing optimisation artefacts. "
-            "Defaults to the configured export directory."
-        ),
-    )
-    rebalance.add_argument(
-        "--config",
-        type=Path,
-        help="Optional JSON config with allocation_weights and fundamentals.",
-    )
-    rebalance.add_argument(
-        "--include-zero-buys",
-        action="store_true",
-        help=(
-            "Show the full merged portfolio state instead of only "
-            "positive buy recommendations."
-        ),
-    )
-    rebalance.add_argument(
-        "--allow-fractional",
-        action="store_true",
-        default=None,
-        help=(
-            "Allow fractional share purchases. When set, overrides "
-            "the portfolio_config.json setting to True."
-        ),
-    )
+    add_rebalance_arguments(rebalance, include_allow_fractional=True)
 
     # optimise
     optimise = subparsers.add_parser(
@@ -758,6 +932,72 @@ def _build_parser() -> argparse.ArgumentParser:
         "--show", action="store_true", help="Display the plot interactively."
     )
 
+    # portfolio (persistent records + analytics)
+    portfolio = subparsers.add_parser(
+        "portfolio",
+        help="Persist, inspect, and cost a portfolio snapshot.",
+    )
+    portfolio_sub = portfolio.add_subparsers(dest="portfolio_action", required=True)
+
+    portfolio_import = portfolio_sub.add_parser(
+        "import", help="Import a holdings CSV and optional instrument metadata."
+    )
+    portfolio_import.add_argument(
+        "--portfolio", required=True, help="Name for the saved portfolio."
+    )
+    portfolio_import.add_argument(
+        "--holdings",
+        type=Path,
+        required=True,
+        help="Holdings CSV with ticker and current_value/value columns.",
+    )
+    portfolio_import.add_argument(
+        "--instruments",
+        type=Path,
+        help=(
+            "Instrument metadata JSON (portfolio_config.json format or a full "
+            "instruments/constituents document). Defaults to portfolio_config.json."
+        ),
+    )
+    portfolio_import.add_argument(
+        "--as-of",
+        type=date.fromisoformat,
+        dest="as_of",
+        help="ISO-8601 snapshot date (defaults to today).",
+    )
+
+    portfolio_show = portfolio_sub.add_parser(
+        "show", help="Show exposures, coverage, and fund costs."
+    )
+    portfolio_show.add_argument("--portfolio", required=True)
+    portfolio_show.add_argument(
+        "--taxonomy",
+        choices=("region", "asset_class", "currency"),
+        help="Limit the exposure table to a single taxonomy.",
+    )
+
+    portfolio_costs = portfolio_sub.add_parser(
+        "costs", help="Show fund costs and optional trade-cost estimates."
+    )
+    portfolio_costs.add_argument("--portfolio", required=True)
+    portfolio_costs.add_argument(
+        "--orders",
+        type=Path,
+        help="CSV of proposed orders (ticker, notional) for a cost estimate.",
+    )
+    portfolio_costs.add_argument(
+        "--commission", type=float, default=0.0, help="Commission per order (CAD)."
+    )
+    portfolio_costs.add_argument(
+        "--fx-fee-bps", type=float, default=0.0, help="FX conversion fee (bps)."
+    )
+    portfolio_costs.add_argument(
+        "--spread-bps", type=float, default=0.0, help="Full bid-ask spread (bps)."
+    )
+    portfolio_costs.add_argument(
+        "--slippage-bps", type=float, default=0.0, help="One-way slippage (bps)."
+    )
+
     return parser
 
 
@@ -774,6 +1014,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _handle_allocate(args)
         if args.command == "rebalance":
             return _handle_rebalance(args)
+        if args.command == "portfolio":
+            return _handle_portfolio(args)
         if args.command == "simulate-dca":
             return _handle_simulate_dca(args)
         if args.command == "plot":

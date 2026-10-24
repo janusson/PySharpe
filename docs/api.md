@@ -27,6 +27,10 @@ Auto-generated from module docstrings with
 
 ::: pysharpe.data.collation
 
+::: pysharpe.data.collated
+
+::: pysharpe.data.frames
+
 ::: pysharpe.data.portfolio
 
 ::: pysharpe.data.linkage
@@ -67,6 +71,12 @@ Auto-generated from module docstrings with
 
 ::: pysharpe.execution.brokerage
 
+::: pysharpe.execution.holdings
+
+::: pysharpe.execution.acb_pool
+
+::: pysharpe.execution.costs
+
 ## Analysis
 
 ::: pysharpe.analysis.backtest_engine
@@ -75,11 +85,15 @@ Auto-generated from module docstrings with
 
 ::: pysharpe.analysis.benchmarks
 
+::: pysharpe.analysis.harmonized
+
 ::: pysharpe.analysis.comparison
 
 ::: pysharpe.analysis.scoring
 
 ::: pysharpe.analysis.categorization
+
+::: pysharpe.analysis.portfolio_analytics
 
 ## Validation
 

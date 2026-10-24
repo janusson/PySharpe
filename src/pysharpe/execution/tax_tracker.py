@@ -15,6 +15,14 @@ from datetime import date
 
 import pandas as pd
 
+from .acb_pool import (
+    add_to_pool,
+    ensure_sellable,
+    reduce_pool_for_sale,
+    unrealized_gain_loss,
+    validate_initial_position,
+)
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -121,20 +129,7 @@ class ACBTracker:
 
         if initial_positions:
             for ticker, (shares, cost) in initial_positions.items():
-                if shares < 0:
-                    raise ValueError(
-                        f"Initial shares for '{ticker}' must be non-negative; "
-                        f"got {shares}."
-                    )
-                if cost < 0:
-                    raise ValueError(
-                        f"Initial cost for '{ticker}' must be non-negative; got {cost}."
-                    )
-                if shares > 0 and cost == 0:
-                    raise ValueError(
-                        f"Initial cost for '{ticker}' must be positive when "
-                        f"shares > 0; got cost={cost} for {shares} shares."
-                    )
+                validate_initial_position(ticker, shares, cost)
                 if shares == 0 and cost > 0:
                     raise ValueError(
                         f"Initial cost for '{ticker}' must be zero when "
@@ -246,15 +241,8 @@ class ACBTracker:
         ValueError
             If *current_price* is negative.
         """
-        if current_price < 0:
-            raise ValueError(
-                f"current_price must be non-negative; got {current_price}."
-            )
         pos = self.get_position(ticker)
-        if pos.total_shares <= 0:
-            return 0.0
-        market_value = pos.total_shares * current_price
-        return market_value - pos.total_cost
+        return unrealized_gain_loss(pos, current_price)
 
     def get_unrealized_gain_loss_pct(
         self,
@@ -327,8 +315,7 @@ class ACBTracker:
         pos = self.get_position(ticker)
 
         # Weighted-average: pool the new shares and cost with the existing pool
-        pos.total_shares += shares
-        pos.total_cost += total_cost
+        add_to_pool(pos, shares, total_cost)
 
         self._trades.append(
             TradeRecord(
@@ -398,17 +385,12 @@ class ACBTracker:
 
         pos = self.get_position(ticker)
 
-        if pos.total_shares <= 0 or pos.total_cost <= 0:
-            raise ValueError(
-                f"Cannot sell '{ticker}': no shares or zero cost basis "
-                f"(shares={pos.total_shares}, total_cost={pos.total_cost})."
-            )
-
-        if shares > pos.total_shares:
-            raise ValueError(
-                f"Cannot sell {shares} shares of '{ticker}'; only "
-                f"{pos.total_shares} held."
-            )
+        ensure_sellable(
+            pos,
+            ticker,
+            shares,
+            no_position_detail="no shares or zero cost basis",
+        )
 
         acb_per_share = pos.acb_per_share
         acb_of_sold = shares * acb_per_share
@@ -416,14 +398,7 @@ class ACBTracker:
         gain_loss = proceeds - acb_of_sold
 
         # Reduce the pool proportionally
-        pos.total_shares -= shares
-        pos.total_cost -= acb_of_sold
-
-        # Guard against floating-point drift pushing cost below zero when
-        # all shares are sold.
-        if pos.total_shares < 1e-12:
-            pos.total_shares = 0.0
-            pos.total_cost = 0.0
+        reduce_pool_for_sale(pos, shares)
 
         self._trades.append(
             TradeRecord(

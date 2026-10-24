@@ -11,8 +11,10 @@ import pandas as pd
 
 from pysharpe.config import ExecutionConfig, get_settings
 from pysharpe.data import PortfolioDownloadWorkflow
+from pysharpe.data.collated import collated_csv_path, load_collated_prices
 from pysharpe.data.fetcher import apply_fx_conversion
 from pysharpe.exceptions import PySharpeError
+from pysharpe.optimization.expected_returns import DEFAULT_SHRINKAGE_FLOOR
 from pysharpe.optimization.models import OptimisationResult
 from pysharpe.portfolio_optimization import optimise_all_portfolios, optimise_portfolio
 from pysharpe.visualization.utils import require_matplotlib
@@ -92,7 +94,7 @@ def optimise_portfolios(
     return_model: str = "shrinkage",
     base_currency: str = "CAD",
     max_weight: float = 1.0,
-    shrinkage_floor: float = 0.3,
+    shrinkage_floor: float = DEFAULT_SHRINKAGE_FLOOR,
     execution_config: ExecutionConfig | None = None,
     proxy_map: dict[str, dict[str, object]] | None = None,
 ) -> dict[str, OptimisationResult]:
@@ -247,22 +249,16 @@ def plot_holdings_history(
     portfolio_returns: dict[str, pd.Series] = {}
 
     for name in targets:
-        csv_path = collated_root / f"{name}_collated.csv"
+        csv_path = collated_csv_path(collated_root, name)
         if not csv_path.exists():
             logger.warning("Skipping %s: collated CSV not found at %s", name, csv_path)
             continue
 
-        prices = pd.read_csv(csv_path, parse_dates=True, index_col="Date")
-        if time_constraint:
-            prices = prices.sort_index()
-            prices = prices.loc[time_constraint:]
+        prices = load_collated_prices(csv_path, time_constraint=time_constraint)
 
         if prices.empty:
             logger.warning("Skipping %s: empty after time constraint", name)
             continue
-
-        if prices.isnull().values.any():
-            prices = prices.ffill()
 
         if apply_fx:
             prices = apply_fx_conversion(prices, base_currency=base_currency)

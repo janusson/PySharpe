@@ -37,6 +37,20 @@ def test_apply_category_mapping_groups_and_retains():
     assert aggregation.dropped == ()
 
 
+def test_apply_category_mapping_keeps_leading_and_trailing_gaps():
+    prices = pd.DataFrame(
+        {"NEW": [float("nan"), 50.0, 55.0, float("nan")]},
+        index=pd.date_range("2024-01-01", periods=4, freq="D"),
+    )
+
+    aggregation = apply_category_mapping(prices, {"NEW": "Equity"})
+
+    assert pd.isna(aggregation.prices.iloc[0, 0])
+    assert aggregation.prices.iloc[1, 0] == pytest.approx(1.0)
+    assert aggregation.prices.iloc[2, 0] == pytest.approx(1.1)
+    assert pd.isna(aggregation.prices.iloc[3, 0])
+
+
 def test_apply_category_mapping_drop_unmapped():
     prices = pd.DataFrame(
         {

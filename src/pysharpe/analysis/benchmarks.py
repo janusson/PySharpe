@@ -8,6 +8,11 @@ from typing import cast
 import pandas as pd
 
 from pysharpe import metrics
+from pysharpe.analysis.harmonized import (
+    DEFAULT_RISK_FREE_RATE,
+    DEFAULT_SHRINKAGE_FLOOR,
+    apply_account_drag,
+)
 from pysharpe.data.fetcher import (
     DuckDBCachedPriceFetcher,
     YFinancePriceFetcher,
@@ -16,7 +21,6 @@ from pysharpe.data.fetcher import (
 from pysharpe.optimization.expected_returns import shrinkage_expected_return
 from pysharpe.optimization.tax_location import (
     AccountType,
-    AssetLocationEngine,
     AssetTaxCharacteristics,
     TaxProfile,
 )
@@ -125,8 +129,8 @@ def fetch_benchmark_metrics(
     tax_profile: TaxProfile | None = None,
     asset_characteristics: dict[str, AssetTaxCharacteristics] | None = None,
     account: str = AccountType.NON_REG.value,
-    shrinkage_floor: float = 0.3,
-    risk_free_rate: float = 0.02,
+    shrinkage_floor: float = DEFAULT_SHRINKAGE_FLOOR,
+    risk_free_rate: float = DEFAULT_RISK_FREE_RATE,
 ) -> pd.DataFrame:
     """Fetch benchmark data and compute performance metrics.
 
@@ -296,7 +300,6 @@ def _harmonized_benchmark_metrics(
     behavior).
     """
 
-    engine = AssetLocationEngine(tax_profile)
     chars = dict(asset_characteristics or {})
     for ticker in prices_df.columns:
         if ticker not in chars:
@@ -320,6 +323,12 @@ def _harmonized_benchmark_metrics(
         )
 
     mu = shrinkage_expected_return(combined, shrinkage_floor=shrinkage_floor)
+    adjusted_mu = apply_account_drag(
+        mu,
+        tax_profile=tax_profile,
+        asset_characteristics=chars,
+        account=account,
+    )
 
     returns = combined.pct_change().dropna()
     if returns.empty:
@@ -335,9 +344,8 @@ def _harmonized_benchmark_metrics(
                 "Benchmark %s has no overlapping price history; skipping.", ticker
             )
             continue
-        pre_tax = float(mu[ticker])
-        adjusted = engine.compute_tax_adjusted_return(pre_tax, chars[ticker], account)
-        vol = float(volatility_s[ticker])
+        adjusted = float(cast("float", adjusted_mu[ticker]))
+        vol = float(cast("float", volatility_s[ticker]))
         sharpe = (adjusted - risk_free_rate) / vol if vol > 0 else 0.0
         results.append(
             {

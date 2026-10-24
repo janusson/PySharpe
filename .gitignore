@@ -59,6 +59,8 @@ __pycache__/
 !/data/logs/.gitkeep
 /data/portfolio/*
 !/data/portfolio/.gitkeep
+/data/portfolios/*
+!/data/portfolios/.gitkeep
 /data/price_hist/*
 !/data/price_hist/.gitkeep
 .cache/

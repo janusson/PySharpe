@@ -95,20 +95,28 @@ def test_resolve_field_frame_returns_numeric_when_no_match():
     assert list(extracted.columns) == ["Open", "High"]
 
 
-def test_clean_numeric_frame_deduplicates_and_fills():
+def test_clean_numeric_frame_deduplicates_without_filling_boundary_gaps():
     frame = pd.DataFrame(
         data=[
+            [None, None],
             [100.0, None],
             [None, 102.0],
+            [103.0, None],
+            [None, None],
         ],
-        index=pd.date_range("2023-01-01", periods=2, freq="D"),
+        index=pd.date_range("2023-01-01", periods=5, freq="D"),
         columns=["AAPL", "AAPL"],
     )
 
     cleaned = _clean_numeric_frame(frame)
 
     assert list(cleaned.columns) == ["AAPL", "AAPL.1"]
-    assert cleaned.isna().sum().sum() == 0
+    assert pd.isna(cleaned.iloc[0, 0])
+    assert cleaned.iloc[2, 0] == pytest.approx(100.0)
+    assert pd.isna(cleaned.iloc[-1, 0])
+    assert pd.isna(cleaned.iloc[0, 1])
+    assert cleaned.iloc[2, 1] == pytest.approx(102.0)
+    assert pd.isna(cleaned.iloc[-1, 1])
 
 
 def test_clean_numeric_frame_returns_empty_input():
@@ -439,6 +447,46 @@ def test_load_prices_extracts_adj_close(monkeypatch: pytest.MonkeyPatch):
     assert result.collated.shape[1] == 2
     assert result.warnings == ()
     assert result.used_cache is False
+
+
+def test_load_prices_preserves_ticker_history_boundaries(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+):
+    dates = pd.date_range("2024-01-01", periods=4, freq="D")
+    new_ticker = pd.DataFrame({"Adj Close": [50.0, 55.0]}, index=dates[1:3])
+    established_ticker = pd.DataFrame(
+        {"Adj Close": [100.0, 101.0, 102.0, 103.0]}, index=dates
+    )
+    monkeypatch.setattr(app._STREAMLIT_SERVICE, "export_dir", tmp_path)
+    monkeypatch.setattr(
+        app._STREAMLIT_SERVICE,
+        "download_portfolio_prices",
+        lambda tickers, **kwargs: {
+            "NEW": new_ticker,
+            "OLD": established_ticker,
+        },
+    )
+    monkeypatch.setattr(
+        app._STREAMLIT_SERVICE,
+        "collate_portfolio",
+        lambda name, tickers: pd.DataFrame(
+            {"NEW": [50.0, 55.0], "OLD": [101.0, 102.0]},
+            index=dates[1:3],
+        ),
+    )
+
+    result = call_cached(
+        app._data.load_prices,
+        ["NEW", "OLD"],
+        "2024-01-01",
+        "2024-01-04",
+        _loader=lambda path: None,
+    )
+
+    assert pd.isna(result.prices.loc[dates[0], "NEW"])
+    assert pd.isna(result.prices.loc[dates[3], "NEW"])
+    assert result.prices.loc[dates[1], "NEW"] == pytest.approx(50.0)
+    assert compute_overlapping_date_range(result.prices) == (dates[1], dates[2])
 
 
 def test_load_prices_returns_empty_when_no_numeric(monkeypatch: pytest.MonkeyPatch):

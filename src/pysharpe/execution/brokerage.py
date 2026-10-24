@@ -131,6 +131,58 @@ def _prepare_buy_frame(
 _QUESTRADE_HEADER = "Symbol,Action,Quantity,Order Type,Limit Price,Duration\n"
 
 
+def _order_rows(
+    df: pd.DataFrame,
+    config: BrokerageExportConfig,
+    *,
+    duration_column: str,
+    include_account: bool,
+) -> list[dict[str, object]]:
+    """Build whole-share BUY order rows for a broker upload CSV.
+
+    Both Questrade and Interactive Brokers expect the same core fields
+    (``Symbol``, ``Action``, ``Quantity``, ``Order Type``, ``Limit Price``)
+    followed by a duration column; only the duration column's name and the
+    optional ``Account`` column differ between them.
+
+    Parameters
+    ----------
+    df :
+        Allocation frame with ``ticker`` and ``recommended_shares`` columns.
+    config :
+        Brokerage export settings.
+    duration_column :
+        Name of the duration column in the target format (``"Duration"``
+        for Questrade, ``"Time-in-Force"`` for Interactive Brokers).
+    include_account :
+        Whether to append the configured IBKR account id.
+
+    Returns
+    -------
+    list[dict[str, object]]
+        One row per order, with non-positive share counts omitted.
+    """
+
+    limit = config.limit_price_str if config.order_type.upper() == "LMT" else ""
+    rows: list[dict[str, object]] = []
+    for _, row in df.iterrows():
+        shares = int(row["recommended_shares"])
+        if shares <= 0:
+            continue
+        entry: dict[str, object] = {
+            "Symbol": row["ticker"],
+            "Action": "BUY",
+            "Quantity": shares,
+            "Order Type": config.order_type.upper(),
+            "Limit Price": limit,
+            duration_column: config.time_in_force.upper(),
+        }
+        if include_account and config.account is not None:
+            entry["Account"] = config.account
+        rows.append(entry)
+    return rows
+
+
 def _format_questrade(df: pd.DataFrame, config: BrokerageExportConfig) -> str:
     """Render buy orders as a Questrade MyQuestrade CSV.
 
@@ -147,22 +199,12 @@ def _format_questrade(df: pd.DataFrame, config: BrokerageExportConfig) -> str:
     ----------
     https://www.questrade.com/learning/questrade-basics/upload-trades
     """
-    limit = config.limit_price_str if config.order_type.upper() == "LMT" else ""
-    rows = []
-    for _, row in df.iterrows():
-        shares = int(row["recommended_shares"])
-        if shares <= 0:
-            continue
-        rows.append(
-            {
-                "Symbol": row["ticker"],
-                "Action": "BUY",
-                "Quantity": shares,
-                "Order Type": config.order_type.upper(),
-                "Limit Price": limit,
-                "Duration": config.time_in_force.upper(),
-            }
-        )
+    rows = _order_rows(
+        df,
+        config,
+        duration_column="Duration",
+        include_account=False,
+    )
 
     if not rows:
         return _QUESTRADE_HEADER
@@ -239,23 +281,12 @@ def _format_interactive_brokers(df: pd.DataFrame, config: BrokerageExportConfig)
     ----------
     https://www.interactivebrokers.com/en/trading/basket-trader.php
     """
-    limit = config.limit_price_str if config.order_type.upper() == "LMT" else ""
-    rows = []
-    for _, row in df.iterrows():
-        shares = int(row["recommended_shares"])
-        if shares <= 0:
-            continue
-        entry = {
-            "Symbol": row["ticker"],
-            "Action": "BUY",
-            "Quantity": shares,
-            "Order Type": config.order_type.upper(),
-            "Limit Price": limit,
-            "Time-in-Force": config.time_in_force.upper(),
-        }
-        if config.account is not None:
-            entry["Account"] = config.account
-        rows.append(entry)
+    rows = _order_rows(
+        df,
+        config,
+        duration_column="Time-in-Force",
+        include_account=True,
+    )
 
     has_account = config.account is not None
     if not rows:

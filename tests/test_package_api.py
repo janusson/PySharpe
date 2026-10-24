@@ -37,3 +37,20 @@ def test_unknown_attribute_raises_helpful_error():
     with pytest.raises(AttributeError) as exc:
         _ = pysharpe.does_not_exist  # noqa: F841
     assert "Available exports" in str(exc.value)
+
+
+def test_lazy_import_exposes_portfolio_analytics():
+    names = dir(pysharpe)
+    for name in (
+        "PortfolioStore",
+        "PortfolioRecord",
+        "analyse_portfolio",
+        "compute_exposures",
+        "compute_fund_costs",
+        "TradeCostModel",
+        "estimate_order_costs",
+        "deduct_recurring_expense",
+    ):
+        assert name in names
+    assert callable(pysharpe.analyse_portfolio)
+    assert callable(pysharpe.deduct_recurring_expense)

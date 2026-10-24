@@ -9,6 +9,7 @@
 
 import datetime as dt
 import io
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -697,18 +698,19 @@ def test_streamlit_run_renders_dashboard_not_blank() -> None:
         "download_summary": None,
     }
 
-    at = AppTest.from_file("app.py", default_timeout=60)
+    app_script = Path(__file__).resolve().parents[1] / "app.py"
+    at = AppTest.from_file(str(app_script), default_timeout=60)
     at.session_state["data_state"] = seed_state
     at.run()
 
     assert not at.exception
-    assert at.title[0].value == "PySharpe Interactive Dashboard"
-    assert len(at.tabs) == 4
-    assert len(at.sidebar.date_input) == 2
-    assert sorted(s.value for s in at.sidebar.slider) == [0.25, 0.25, 0.25, 0.25]
+    assert not at.tabs
+    assert at.sidebar.radio[0].value == "Overview"
+    assert any(button.label == "Plan a contribution" for button in at.button)
+    assert not at.sidebar.date_input  # Research inputs stay on their own page.
 
 
-def test_main_renders_dashboard(
+def test_research_and_projection_views_reuse_cached_analysis(
     monkeypatch: pytest.MonkeyPatch, streamlit_stub: StreamlitStub, alt_stub: DummyAlt
 ) -> None:
     price_frame = pd.DataFrame(
@@ -842,20 +844,14 @@ def test_main_renders_dashboard(
         ),
     )
 
-    app.main()
+    controls = fake_sidebar_controls()
+    app._render_raw_data_tab(controls)
+    app._render_metrics_tab(controls)
+    app._render_frontier_tab(controls)
+    app._render_dca_tab()
 
-    assert streamlit_stub.title_calls[0] == "PySharpe Interactive Dashboard"
     assert any("Downloaded" in msg for msg in streamlit_stub.success_calls)
     assert "returns" in plot_calls and "weights" in plot_calls
-
-    # Four-tab stepwise layout.
-    assert len(streamlit_stub.tabs_calls) == 1
-    tab_labels = streamlit_stub.tabs_calls[0]
-    assert len(tab_labels) == 4
-    assert "Portfolio Metrics & Comparison" in tab_labels[0]
-    assert tab_labels[1] == "\U0001f4c8 Efficient Frontier"
-    assert "DCA Simulation" in tab_labels[2]
-    assert "Raw Data & Logs" in tab_labels[3]
 
     # Pie charts reflect the normalized 1/N baseline and custom mix.
     assert pie_calls["Equal-Weight (1/N)"] == {"AAPL": 0.5, "MSFT": 0.5}

@@ -155,6 +155,40 @@ def plot_cumulative_returns(price_frame: pd.DataFrame) -> None:
         st.warning(f"Unable to render returns chart: {exc}")
 
 
+def _render_donut_chart(chart_data: pd.DataFrame, *, height: int) -> None:
+    """Render a donut chart of *chart_data* (ticker/weight rows).
+
+    Args:
+        chart_data: Frame with ``Ticker`` and ``Weight`` columns.
+        height: Chart height in pixels.
+    """
+
+    if chart_data.empty:
+        st.info("No positive weights available for pie chart.")
+        return
+    if alt is None:
+        st.info("Install the 'altair' package to view the allocation pie chart.")
+        return
+
+    try:
+        donut_chart = (
+            alt.Chart(chart_data)
+            .mark_arc(innerRadius=60)
+            .encode(
+                theta=alt.Theta(field="Weight", type="quantitative"),
+                color=alt.Color(field="Ticker", type="nominal"),
+                tooltip=[
+                    alt.Tooltip("Ticker:N", title="Ticker"),
+                    alt.Tooltip("Weight:Q", title="Weight", format=".2%"),
+                ],
+            )
+            .properties(height=height)
+        )
+        st.altair_chart(donut_chart, width="stretch")
+    except Exception as exc:  # pragma: no cover
+        st.warning(f"Unable to render allocation pie chart: {exc}")
+
+
 def plot_weights(weights: PortfolioWeights | dict[str, float]) -> None:
     """Display a bar chart and donut of portfolio weights.
 
@@ -183,28 +217,7 @@ def plot_weights(weights: PortfolioWeights | dict[str, float]) -> None:
 
     chart_data = _prepare_weight_chart_data(series)
     with pie_col:
-        if chart_data.empty:
-            st.info("No positive weights available for pie chart.")
-        elif alt is None:
-            st.info("Install the 'altair' package to view the allocation pie chart.")
-        else:
-            try:
-                donut_chart = (
-                    alt.Chart(chart_data)
-                    .mark_arc(innerRadius=60)
-                    .encode(
-                        theta=alt.Theta(field="Weight", type="quantitative"),
-                        color=alt.Color(field="Ticker", type="nominal"),
-                        tooltip=[
-                            alt.Tooltip("Ticker:N", title="Ticker"),
-                            alt.Tooltip("Weight:Q", title="Weight", format=".2%"),
-                        ],
-                    )
-                    .properties(height=320)
-                )
-                st.altair_chart(donut_chart, width="stretch")
-            except Exception as exc:  # pragma: no cover
-                st.warning(f"Unable to render allocation pie chart: {exc}")
+        _render_donut_chart(chart_data, height=320)
 
 
 def plot_weight_pies(allocations: dict[str, dict[str, float]]) -> None:
@@ -226,30 +239,7 @@ def plot_weight_pies(allocations: dict[str, dict[str, float]]) -> None:
             series = pd.Series(weights).sort_values(ascending=False)
             series = series[series > 0]
             chart_data = _prepare_weight_chart_data(series)
-            if chart_data.empty:
-                st.info("No positive weights available for pie chart.")
-            elif alt is None:
-                st.info(
-                    "Install the 'altair' package to view the allocation pie chart."
-                )
-            else:
-                try:
-                    donut_chart = (
-                        alt.Chart(chart_data)
-                        .mark_arc(innerRadius=60)
-                        .encode(
-                            theta=alt.Theta(field="Weight", type="quantitative"),
-                            color=alt.Color(field="Ticker", type="nominal"),
-                            tooltip=[
-                                alt.Tooltip("Ticker:N", title="Ticker"),
-                                alt.Tooltip("Weight:Q", title="Weight", format=".2%"),
-                            ],
-                        )
-                        .properties(height=240)
-                    )
-                    st.altair_chart(donut_chart, width="stretch")
-                except Exception as exc:  # pragma: no cover
-                    st.warning(f"Unable to render allocation pie chart: {exc}")
+            _render_donut_chart(chart_data, height=240)
 
 
 def render_metrics_table(
@@ -487,32 +477,9 @@ def run_full_analysis(
     - ``frontier_vols``: efficient frontier volatility coordinates
     """
 
-    assets = list(price_data.columns)
-    ctx = _tax_context(price_data)
-    mu = shrinkage_expected_return(
-        price_data.dropna(), shrinkage_floor=DEFAULT_SHRINKAGE_FLOOR
+    equal_port, user_port, opt_result, benchmarks_df, frontier_rets, frontier_vols = (
+        _compute_frontier_data(price_data, custom_weights)
     )
-
-    equal_weights = equal_weight_allocation(assets)
-    user_weights = _normalize_user_weights(assets, custom_weights)
-    equal_port = _build_portfolio_result(
-        equal_weights, EQUAL_WEIGHT_NAME, price_data, expected_returns=mu, ctx=ctx
-    )
-    user_port = _build_portfolio_result(
-        user_weights, "Custom Mix", price_data, expected_returns=mu, ctx=ctx
-    )
-
-    # Run the portfolio optimisation
-    opt_result = optimise_from_prices(price_data, base_currency="CAD")
-    opt_result = _adjust_opt_result(
-        opt_result, price_data, expected_returns=mu, ctx=ctx
-    )
-
-    # Fetch Benchmarks (evaluated jointly with the asset universe)
-    benchmarks_df = _fetch_comparison_benchmarks(price_data, ctx)
-
-    # Generate Frontier Points
-    frontier_rets, frontier_vols = generate_efficient_frontier(price_data)
 
     return {
         "opt_result": opt_result,
@@ -539,6 +506,50 @@ def render_frontier_comparison(
     render_performance_comparison(price_data, custom_weights)
 
 
+def _resolve_comparison_data(
+    price_data: pd.DataFrame,
+    custom_weights: dict[str, float],
+    opt_result: OptimisationResult | None,
+    cached: dict | None,
+) -> dict:
+    """Resolve the comparison inputs, preferring pre-computed *cached* values.
+
+    When *cached* is ``None`` the inputs are computed from scratch, which
+    may trigger a fresh optimisation.
+
+    Parameters
+    ----------
+    price_data :
+        Wide price frame with one column per ticker.
+    custom_weights :
+        User's target weights.
+    opt_result :
+        Pre-computed optimisation result, when available.
+    cached :
+        Previously computed analysis results, when available.
+
+    Returns
+    -------
+    dict
+        The comparison inputs.  When *cached* is supplied it is returned
+        unchanged so that each caller keeps its own key handling.
+    """
+
+    if cached is not None:
+        return cached
+    equal_port, user_port, opt_result, benchmarks_df, frontier_rets, frontier_vols = (
+        _compute_frontier_data(price_data, custom_weights, opt_result)
+    )
+    return {
+        "equal_port": equal_port,
+        "user_port": user_port,
+        "opt_result": opt_result,
+        "benchmarks_df": benchmarks_df,
+        "frontier_rets": frontier_rets,
+        "frontier_vols": frontier_vols,
+    }
+
+
 def render_frontier_plot(
     price_data: pd.DataFrame,
     custom_weights: dict[str, float],
@@ -558,16 +569,12 @@ def render_frontier_plot(
         return
 
     try:
-        if cached is not None:
-            user_port = cached["user_port"]
-            opt_result = cached["opt_result"]
-            benchmarks_df = cached["benchmarks_df"]
-            frontier_rets = cached["frontier_rets"]
-            frontier_vols = cached["frontier_vols"]
-        else:
-            _, user_port, opt_result, benchmarks_df, frontier_rets, frontier_vols = (
-                _compute_frontier_data(price_data, custom_weights, opt_result)
-            )
+        data = _resolve_comparison_data(price_data, custom_weights, opt_result, cached)
+        user_port = data["user_port"]
+        opt_result = data["opt_result"]
+        benchmarks_df = data["benchmarks_df"]
+        frontier_rets = data["frontier_rets"]
+        frontier_vols = data["frontier_vols"]
         fig = plot_portfolio_comparison(
             frontier_returns=frontier_rets,
             frontier_vols=frontier_vols,
@@ -599,15 +606,11 @@ def render_performance_comparison(
         return
 
     try:
-        if cached is not None:
-            equal_port = cached.get("equal_port")
-            user_port = cached["user_port"]
-            opt_result = cached["opt_result"]
-            benchmarks_df = cached["benchmarks_df"]
-        else:
-            equal_port, user_port, opt_result, benchmarks_df, _, _ = (
-                _compute_frontier_data(price_data, custom_weights, opt_result)
-            )
+        data = _resolve_comparison_data(price_data, custom_weights, opt_result, cached)
+        equal_port = data.get("equal_port")
+        user_port = data["user_port"]
+        opt_result = data["opt_result"]
+        benchmarks_df = data["benchmarks_df"]
 
         comp_data: list[dict[str, str]] = []
 

@@ -63,7 +63,7 @@ Config Layer   →  config.py (LRU-cached singleton), portfolio_config.json, pro
 Data Pipeline  →  YFinance → DuckDB cache → FX (CAD, no .bfill()) → CSV collation → DuckDB linkage
 Computation    →  metrics.py (stateless) + optimization/ (pypfopt + PyMC) + analysis/ (backtests, GARCH, VAR)
 Execution      →  allocator.py (60/40 VA) + rebalance.py + tax_tracker.py + cash_flow_rebalance.py
-Presentation   →  cli.py (5 subcommands) + app.py (Streamlit, 4 tabs: Metrics & Comparison, Efficient Frontier, DCA, Raw Data & Logs) + visualization/
+Presentation   →  cli.py + app.py (Streamlit: Overview, Holdings, Contributions, Research) + visualization/
 ```
 
 See `docs/flowchart.md` for the full mermaid diagram with data-flow connections.
@@ -118,6 +118,9 @@ src/pysharpe/
 │   ├── equity_curve.py      # Portfolio equity curves
 │   └── correlation.py       # Correlation heatmaps
 └── app/
+    ├── workspace.py         # Portfolio navigation, snapshot cards, research chart
+    ├── workspace.css        # Packaged workspace styles; native widgets retain focus
+    ├── portfolio_import.py  # Review/save CAD holdings CSVs or snapshot JSON
     ├── analytics.py         # Streamlit analytics page
     ├── backtest.py          # Streamlit backtest page
     ├── charts.py            # Shared chart helpers
@@ -128,6 +131,13 @@ src/pysharpe/
 
 ## Key Conventions
 
+- **Workspace:** Overview/Holdings read saved snapshots without market-data or
+  solver calls. Research inputs load history explicitly; only the selected tool
+  renders. The overview research chart is a hypothetical buy-and-hold mix indexed
+  to 100, using complete positive-price observations (no filling). It is never
+  presented as cash-flow-adjusted account performance. New imports are reviewed
+  before saving and replacements require an explicit in-app checkbox. Apply a
+  pending portfolio selection before constructing its Streamlit widget.
 - **ruff** is the sole formatter and linter (88-char line length, double quotes).
 - **Tests** use synthetic data only with fixed seeds — no network calls.
 - **Covariance estimators** (`optimization/estimators.py`) guarantee strictly
@@ -159,6 +169,19 @@ src/pysharpe/
   sub-window; costs are computed only from execution-date prices and
   holdings (no future cost information).  Missing prices: all-NaN asset
   columns are dropped with a warning, then rows are listwise-deleted.
+- **Portfolio analytics** (`data/portfolio.py`, `analysis/portfolio_analytics.py`,
+  `execution/costs.py`): `PortfolioStore` persists self-contained snapshots at
+  `data/portfolios/<name>.json` (separate from the optimiser's CSV repository,
+  which is unchanged).  Exposure/cost analytics are pure functions of one
+  snapshot — no `get_settings()`, file I/O, or network inside a calculation.
+  Exposures use value weights `E(c) = Σ wᵢ·e(i,c)`, report `UNKNOWN` /
+  `UNCLASSIFIED` explicitly, and never renormalise a residual.  MERs are decimal
+  fractions; `compute_fund_costs` returns both `weighted_mer_known` and
+  `weighted_mer_lower_bound` (never a bare scalar when coverage is partial).
+  `deduct_recurring_expense` rejects a `net_of_expenses` series — observed
+  adjusted prices already include fund fees (see `docs/GOTCHAS.md`).  Trade
+  costs use the same units as the backtest engine (full spread = half per
+  side); no broker fee schedule is hardcoded.
 - **PyMC test isolation**: tests that need the sampler use
   `pytest.MonkeyPatch` on `pm.sample` / `pytensor.function` — never a real
   MCMC run — so CI passes even when FAST_COMPILE is broken.

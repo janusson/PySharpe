@@ -451,9 +451,7 @@ def allocate_contribution_cash_flow(
         # First, allocate exactly to close the underweight gaps.
         for ticker, shortfall in underweight.items():
             acct = account_types.get(ticker, "NON_REG")
-            buy_orders.setdefault(ticker, {})[acct] = (
-                buy_orders.get(ticker, {}).get(acct, 0.0) + shortfall
-            )
+            _record_buy_order(buy_orders, ticker, acct, shortfall)
 
         # Remainder distributed proportionally to target weights.
         remainder = cash_amount - total_underweight_dollars
@@ -558,6 +556,31 @@ def allocate_contribution_cash_flow(
 # ---------------------------------------------------------------------------
 
 
+def _record_buy_order(
+    buy_orders: dict[str, dict[str, float]],
+    ticker: str,
+    account: str,
+    amount: float,
+) -> None:
+    """Accumulate *amount* against *ticker* in *account* within *buy_orders*.
+
+    Parameters
+    ----------
+    buy_orders :
+        Accumulator mapping ticker to account to dollar amount.  Mutated.
+    ticker :
+        Ticker being bought.
+    account :
+        Account the purchase is routed to.
+    amount :
+        Dollar amount to add.
+    """
+
+    buy_orders.setdefault(ticker, {})[account] = (
+        buy_orders.get(ticker, {}).get(account, 0.0) + amount
+    )
+
+
 def _allocate_proportional(
     buy_orders: dict[str, dict[str, float]],
     cash: float,
@@ -575,9 +598,7 @@ def _allocate_proportional(
         if alloc < config.min_allocation_dollars:
             continue
         acct = account_types.get(ticker, "NON_REG")
-        buy_orders.setdefault(ticker, {})[acct] = (
-            buy_orders.get(ticker, {}).get(acct, 0.0) + alloc
-        )
+        _record_buy_order(buy_orders, ticker, acct, alloc)
 
 
 def _allocate_by_opportunity_deficit(
@@ -629,9 +650,7 @@ def _allocate_by_opportunity_deficit(
             if alloc < config.min_allocation_dollars:
                 continue
             acct = account_types.get(ticker, "NON_REG")
-            buy_orders.setdefault(ticker, {})[acct] = (
-                buy_orders.get(ticker, {}).get(acct, 0.0) + alloc
-            )
+            _record_buy_order(buy_orders, ticker, acct, alloc)
         return
 
     for ticker in underweight:
@@ -639,9 +658,7 @@ def _allocate_by_opportunity_deficit(
         if alloc < config.min_allocation_dollars:
             continue
         acct = account_types.get(ticker, "NON_REG")
-        buy_orders.setdefault(ticker, {})[acct] = (
-            buy_orders.get(ticker, {}).get(acct, 0.0) + alloc
-        )
+        _record_buy_order(buy_orders, ticker, acct, alloc)
 
 
 def _empty_portfolio_allocate(
