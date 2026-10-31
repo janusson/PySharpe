@@ -106,6 +106,8 @@ your change instead of the full suite every time.
 - `pysharpe.analysis.backtest_engine`
 - `pysharpe.optimization.base`
 - Missing-price (NaN) handling incl. fully-missing asset columns
+- Walk-forward holdings continuity: carried shares, boundary NAV, one-day
+  windows, target changes, future-prefix stability
 
 ## `test_tactical_momentum.py`
 - `pysharpe.analysis.tactical_momentum` (momentum signals, portfolio simulation, CAD/FX handling, costs, benchmarks, JSON contract)
@@ -125,6 +127,9 @@ your change instead of the full suite every time.
 
 ## `test_analysis_transaction_costs.py`
 - `pysharpe.analysis.backtest_engine` (spread/slippage/commission model, walk-forward costs, no-lookahead)
+- Carried-holdings transition cost solving: fee-financed trades, variable costs
+  on final holdings, unchanged-holdings zero cost, inconsistent fixed-fee
+  rejection, and independent value conservation
 
 ## `test_resampling.py`
 - `pysharpe.validation.resampling` (PurgedKFold leakage guarantees, autocorrelation-decay gap sizing, regime bootstrapping)

@@ -17,12 +17,33 @@
   `test_sharpe_ratio_matches_periodic_excess_reference`, and
   `test_comparison_sharpe_uses_arithmetic_excess_return`. Expectations use
   hand-checkable arithmetic, not production metric helpers.
-- Related-pattern audit: `sortino_ratio` still uses geometric annual return;
-  it needs a separately scoped numerator/MAR review. Optimizer model-based
-  return/volatility ratios are distinct from historical sample Sharpe and
-  should not be changed by this fix.
 - Grep guard: review `annualize_return` calls in `src/pysharpe/metrics.py`
   before using them in any arithmetic risk-adjusted ratio.
+
+### 2026 — Sortino ratio had the same geometric-numerator bug, plus MAR/RF conflation
+
+- Symptom: a +10%, -10% stream returned Sortino -0.10 at zero risk-free rate and
+  two periods per year instead of zero; separately, `target_return` (MAR) was
+  silently added to `risk_free_rate / periods_per_year` inside the downside
+  threshold, so a nonzero risk-free rate shifted the MAR and double-counted it.
+- Root cause: two distinct defects. The numerator used `annualize_return`
+  (geometric compounding), the same pattern the Sharpe fix removed; and the
+  downside deviation computed `(returns - (target_return + daily_rf))`, mixing
+  the minimum acceptable return with the risk-free rate.
+- Fix: numerator is now arithmetic annualised excess return
+  (`expected_return - risk_free_rate`). Downside deviation is computed against
+  `target_return` alone, expressed in the same periodicity as the input returns
+  (e.g. daily for daily data); the risk-free rate appears only in the numerator.
+  Added a two-observation minimum and a zero-downside guard.
+- Regression tests: `test_sortino_ratio_symmetric_returns_downside_close_to_vol`,
+  `test_sortino_ratio_positive_skew_exceeds_symmetric`, and the existing
+  zero-mean / target-return / DataFrame / zero-downside cases in
+  `tests/test_metrics.py`. The comparison engine (`analysis/comparison.py`)
+  calls the same function, so its Sortino row now follows the arithmetic
+  convention automatically.
+- Skill doc updated (`.agents/skills/pysharpe-metrics/SKILL.md`): the Sortino
+  section previously claimed the downside threshold was
+  `target_return + risk_free_rate / periods_per_year` and has been corrected.
 
 ### 2026 — Empty market-data series cannot prove freshness
 
@@ -48,6 +69,52 @@
   the training boundary.
 - Regression test:
   `test_walk_forward_fold_preserves_fixed_fees_at_actual_boundary_nav`.
+
+### 2026 — Walk-forward folds must carry holdings through price boundaries
+
+- Symptom: each `WalkForwardBacktester` fold began with the prior fold's dollar
+  value and bought the newly optimized target at the next test close. This
+  discarded the return earned by existing shares between the previous test
+  close and the new test close, and charged another initial-purchase cost.
+- Root cause: each test window created a fresh `HistoricalBacktester` with
+  capital only; it did not carry asset share counts across windows.
+- Fix: carry fractional shares, mark them at the new window's first close,
+  then rebalance and charge costs on actual share changes. The first out-of-
+  sample close remains the initial investment timestamp.
+- Regression tests: walk-forward boundary, one-day window, changed-target cost,
+  and future-prefix cases in `tests/test_analysis_backtest_engine.py`
+  (`test_walk_forward_preserves_prices_across_window_boundaries`,
+  `test_walk_forward_carries_drifted_multi_asset_holdings`,
+  `test_walk_forward_preserves_returns_with_one_day_test_windows`,
+  `test_walk_forward_appending_future_prices_preserves_existing_prefix`,
+  `test_walk_forward_charges_only_actual_transition_trades`).
+
+### 2026 — Transition fees can create additional trades
+
+- Symptom: carrying $5,000 each of A and B into a 50% A / 50% C target
+  charged two $5 commissions, then assigned $4,995 each to A and C. Paying
+  fees also sold A, so three orders were executed and equity must be $9,985.
+- Root cause: counting orders and turnover before deducting fees, then
+  rescaling positions, changes the trades whose costs were just calculated.
+- Fix for carried-holdings transitions: solve
+  `equity + rate * sum(abs(equity * target - old_value)) + fee * orders = NAV`
+  on the finitely many linear intervals bounded by position sign changes and
+  the existing $0.0001 order threshold. Verify candidate solutions against
+  final executed holdings; keep the greatest feasible equity. This has no
+  iterative convergence assumption. Unchanged holdings cost zero; insolvent
+  liquidation retains the existing zero-equity behavior.
+- Fixed-fee discontinuities can leave no fully invested exact-target solution
+  (A=$4,995, B=$5,005, 50/50 targets, $5 per order). Raise `RuntimeError`
+  rather than invent a cash balance or report an inconsistent allocation.
+- Regressions: `test_carried_transition_counts_fee_financing_trades`,
+  `test_carried_transition_variable_costs_use_final_holdings`,
+  `test_carried_transition_rejects_inconsistent_fixed_fee_allocation`, and
+  unchanged-holdings / insolvent-transition cases in `test_analysis_transaction_costs.py`.
+- Related-pattern audit: the separate initial cash purchase and ordinary
+  intra-window rebalance still estimate costs on pre-fee notional. This fix's
+  exact solver covers only the new carried-holdings boundary path; it does not
+  establish exact execution accounting for those older paths.
+
 ### 2026 — pytest 9 removed `Config.warn` from the Pyright collection hook
 
 - Symptom: `make check` reached pytest collection and failed with an internal
