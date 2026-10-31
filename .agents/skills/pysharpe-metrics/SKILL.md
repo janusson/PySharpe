@@ -30,7 +30,7 @@ All metric functions are in `src/pysharpe/metrics.py`.
 $$\text{Sharpe} = \frac{\bar{R} - R_f}{\sigma_R}$$
 
 - Input: Periodic returns; the function annualizes the return and subtracts the annual risk-free rate.
-- Annualization: Multiply mean by 252, std by √252 for daily data.
+- Annualization: Multiply mean by 252, std by sqrt(252) for daily data.
 - Vectorized: `(mean * 252) / (std * sqrt(252))` on a 1-D `numpy.ndarray`.
 - `risk_free_rate` is an **annual** decimal (e.g. `0.05` for 5% annual).
 
@@ -40,8 +40,10 @@ $$\text{Sharpe} = \frac{\bar{R} - R_f}{\sigma_R}$$
 
 $$\text{Sortino} = \frac{\bar{R} - R_f}{\sigma_{\text{downside}}}$$
 
-- Downside deviation is computed against `target_return + risk_free_rate / periods_per_year`.
-- Vectorized: `sqrt(mean(min(0, r - target)^2))` with annualization.
+- Numerator: arithmetic annualised excess return `mean(returns) * periods_per_year - risk_free_rate`.
+- Denominator: annualised downside deviation computed against `target_return` (the MAR), expressed in the same periodicity as the input returns.
+- The MAR (`target_return`) is **not** conflated with the risk-free rate; `risk_free_rate` appears only in the numerator as excess return.
+- Vectorized: `sqrt(mean(min(0, r - target)^2)) * sqrt(periods_per_year)`.
 
 ### Calmar Ratio
 
@@ -57,7 +59,7 @@ $$\text{Calmar} = \frac{\text{Annualized Return}}{\lvert \text{Max Drawdown} \rv
 
 $$\text{TE} = \sigma(R_{\text{a}} - R_{\text{b}})$$
 
-- Annualized: multiply daily tracking error by √252.
+- Annualized: multiply daily tracking error by sqrt(252).
 - Validates that both return series have equal length.
 
 ### Covariance & Correlation Matrices
@@ -71,7 +73,7 @@ $$\text{TE} = \sigma(R_{\text{a}} - R_{\text{b}})$$
 - **All operations must be vectorized.** No Python `for` loops over time steps
   in metric calculations.
 - **Annualization factor is 252** for daily data (trading days).
-- **Risk-free rate is an annual decimal**; `sharpe_ratio` subtracts it from annualized return, while `sortino_ratio` converts it to a per-period rate for downside deviation.
+- **Risk-free rate is an annual decimal**; `sharpe_ratio` subtracts it from annualized return. `sortino_ratio` uses it only in the numerator as excess return; the downside deviation uses `target_return` (MAR) without adding the risk-free rate.
 - **Returns are simple or log returns** — the calling code decides. All
   metrics accept the pre-computed return series.
 - **NaN handling**: Metrics should use `np.nanmean`, `np.nanstd` or explicitly

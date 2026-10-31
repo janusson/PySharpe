@@ -335,63 +335,85 @@ def sortino_ratio(
 ) -> float | pd.Series:
     """Calculate the annualised Sortino ratio.
 
-    The Sortino ratio uses downside deviation (volatility of returns below a
-    target) in the denominator rather than total volatility, penalising only
-    harmful variability.
+    The Sortino ratio uses downside deviation (volatility of returns below the
+    minimum acceptable return) in the denominator rather than total volatility,
+    penalising only harmful variability.
+
+    The numerator is the arithmetic annualised excess return:
+    ``mean(returns) * periods_per_year - risk_free_rate``. The denominator is
+    the annualised downside deviation computed against ``target_return`` (the
+    MAR), which is expressed in the same periodicity as the input returns.
 
     Args:
-        returns: Periodic returns expressed as decimal fractions.
-        risk_free_rate: Annual risk-free rate expressed as a decimal.
+        returns: Periodic simple returns expressed as decimal fractions.
+        risk_free_rate: Arithmetic annual risk-free rate as a decimal.
         periods_per_year: Observation frequency of the input ``returns``.
-        target_return: Minimum acceptable return (MAR) expressed as a daily
-            decimal fraction. Defaults to zero.
+        target_return: Minimum acceptable return (MAR) expressed in the same
+            periodicity as ``returns`` (e.g., daily for daily data). Defaults
+            to zero.
 
     Returns:
         Sortino ratio of the supplied returns.
 
     Raises:
-        ValueError: If downside deviation is zero for any column.
+        ValueError: If fewer than two finite observations are available or
+            downside deviation is numerically zero for any column.
 
     Example:
         >>> import pandas as pd
         >>> from pysharpe import metrics
-        >>> rets = pd.Series([0.01, -0.02, 0.015], dtype=float)
-        >>> metrics.sortino_ratio(rets, risk_free_rate=0.02, periods_per_year=252)  # doctest: +ELLIPSIS
-        ...
+        >>> rets = pd.Series([0.1, -0.1], dtype=float)
+        >>> metrics.sortino_ratio(rets, periods_per_year=2)
+        0.0
     """
     frame, was_series = _coerce_to_dataframe(returns)
     numeric = _prep_numeric(frame)
 
-    annualised_return = annualize_return(returns, periods_per_year=periods_per_year)
+    # Arithmetic annualised excess return (numerator).
+    annualised_excess = expected_return(returns, periods_per_year=periods_per_year) - risk_free_rate
 
-    # Daily risk-free rate for excess return in downside calculation.
-    daily_rf = risk_free_rate / periods_per_year
-    downside = numeric - (target_return + daily_rf)
+    # Downside deviation against target_return (MAR) in the same periodicity as returns.
+    # The MAR is not conflated with the risk-free rate; risk_free_rate only
+    # appears in the numerator as excess return.
+    downside = numeric - target_return
     downside = downside.clip(upper=0.0)
     downside_sq = downside.pow(2)
     downside_dev = np.sqrt(downside_sq.mean(skipna=True))
-    annualised_downside = downside_dev * np.sqrt(periods_per_year)
 
-    if isinstance(annualised_downside, pd.Series):
-        zero_mask: pd.Series = annualised_downside.apply(  # type: ignore[assignment]
+    # Need at least 2 observations for sample variance (ddof=1 equivalent)
+    counts = numeric.count()
+    if isinstance(downside_dev, pd.Series):
+        if (counts < 2).any():
+            raise ValueError(
+                "Not enough observations to compute downside deviation; "
+                "need at least two finite observations per column."
+            )
+        zero_mask: pd.Series = downside_dev.apply(  # type: ignore[assignment]
             lambda v: np.isclose(v, 0.0)
         )
         if zero_mask.any():
-            problematic = ", ".join(annualised_downside[zero_mask].index)  # type: ignore[union-attr]
+            problematic = ", ".join(downside_dev[zero_mask].index)  # type: ignore[union-attr]
             raise ValueError(
                 f"Downside deviation is zero; Sortino ratio undefined for: {problematic}"
             )
-        excess = annualised_return - risk_free_rate
-        result = excess / annualised_downside
+        annualised_downside = downside_dev * np.sqrt(periods_per_year)
+        result = annualised_excess / annualised_downside
         if was_series:
             return float(result.iloc[0])
         return result
 
-    if np.isclose(annualised_downside, 0.0):
+    # Scalar path: counts is int here (narrowed by isinstance check above)
+    count_val = int(counts)  # type: ignore[arg-type]
+    if count_val < 2:
+        raise ValueError(
+            "Not enough observations to compute downside deviation; "
+            "need at least two finite observations."
+        )
+    if np.isclose(downside_dev, 0.0):
         raise ValueError("Downside deviation is zero; Sortino ratio undefined.")
 
-    excess_return = annualised_return - risk_free_rate
-    return float(excess_return / annualised_downside)
+    annualised_downside = downside_dev * np.sqrt(periods_per_year)
+    return float(annualised_excess / annualised_downside)
 
 
 def calmar_ratio(value_series: pd.Series) -> float:
