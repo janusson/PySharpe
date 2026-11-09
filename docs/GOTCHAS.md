@@ -1,4 +1,66 @@
-# Gotchas
+### 2026 — Giving accounts an identity must not split the tax ACB pool
+
+- Symptom: after adding per-account bookkeeping, two non-registered accounts
+  holding the same ETF started reporting their own ACB, so a sale in one account
+  booked a gain against that account's cost instead of the taxpayer's blended
+  cost. The 100 @ 100 + 100 @ 200 example (sell 100 @ 150) reported a 5,000 gain
+  where CRA allows 0.00.
+- Root cause: ACB is pooled per **taxpayer** (ITA s. 47(1) averages "the identical
+  properties owned by the taxpayer"), while holdings live per **account**. Keying
+  cost basis by account identity loses the pooling that a registration-keyed
+  model got right by accident.
+- Fix: `PortfolioLedger` keeps book cost per account and, separately, one tax
+  ACB pool per ticker across all non-registered accounts. `book_cost` and
+  `tax_acb` are distinct accessors; taxable sales realize against the pool, and
+  registered accounts never enter it.
+- Regression tests: `test_taxable_sale_uses_the_pooled_acb`,
+  `test_two_non_registered_accounts_keep_positions_but_share_one_tax_pool`, and
+  `test_registered_holdings_are_excluded_from_the_taxable_pool` in
+  `tests/test_bookkeeping_accounts.py`.
+
+### 2026 — Market value must not reuse a trade's FX rate
+
+- Symptom: a USD holding was priced with the exchange rate recorded on the
+  purchase, so its CAD market value moved only when a new trade was booked and
+  ignored today's rate entirely.
+- Root cause: conflating two different rates — the historical book-cost rate on
+  `Transaction.fx_rate` and the current translation rate needed to value the
+  security.
+- Fix: `bookkeeping/valuation.py` takes prices already expressed in CAD and
+  never reads `Transaction.fx_rate`; translation happens upstream in the data
+  pipeline. Unrealized gain/loss is then market value (today's rate) minus book
+  cost (acquisition rate), which is the correct economic split.
+- Regression test: `test_market_price_is_not_derived_from_the_trade_rate` in
+  `tests/test_bookkeeping_valuation.py`.
+
+### 2026 — Book cost must be translated at the acquisition rate
+
+- Symptom: a portfolio held US-listed securities and reported an ACB that moved
+  whenever the CAD/USD rate moved, rewriting gains that were already fixed.
+- Root cause: converting book cost at a single (current) rate instead of the
+  rate recorded on each acquisition.
+- Fix: `PortfolioLedger` accumulates cost basis in CAD at each transaction's own
+  `fx_rate` and converts sale proceeds at the disposition's rate. The currency
+  effect therefore lands in the realized gain, which is the CRA convention.
+- Regression test:
+  `test_foreign_sale_converts_proceeds_at_the_disposition_rate` in
+  `tests/test_bookkeeping_ledger.py`.
+
+### 2026 — Account labels must not silently fall back to non-registered
+
+- Symptom: a mistyped or unexpected account label (`"TFSA-2024"`, `"RRSP `"`, an
+  empty string) could be booked as non-registered, silently changing the tax
+  treatment of the trade in any consumer of that value.
+- Root cause: `_normalize_account` in `optimization/tax_location.py` maps every
+  unrecognised string to `AccountType.NON_REG` as a documented convenience for
+  the optimisation layer.
+- Fix: `pysharpe.bookkeeping` validates labels strictly (declared
+  `AccountType` member names only, case-insensitive) and rejects alias strings
+  such as `"Non-Reg"` with `DataValidationError` instead of inheriting the
+  default. Do not reuse `_normalize_account` where the account decides tax or
+  reporting treatment; validate the label instead.
+- Regression test: `test_account_labels_accept_member_names_and_reject_aliases`
+  in `tests/test_bookkeeping_ledger.py`.
 
 ### 2026 — Empty market-data series cannot prove freshness
 
