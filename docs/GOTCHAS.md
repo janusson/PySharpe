@@ -1,5 +1,24 @@
 # Gotchas
 
+### 2026 — Historical Sharpe used compounded growth as its numerator
+
+- Symptom: a +10%, -10% stream had nonzero Sharpe despite zero mean return.
+- Fix: use arithmetic mean periodic return, annualized linearly, minus the
+  annual arithmetic risk-free rate; divide by annualized sample volatility.
+  Square-root annualization assumes uncorrelated, equally spaced returns.
+- Regression tests: `tests/test_metrics.py` and
+  `tests/test_analysis_comparison.py` use independent numerical references.
+
+### 2026 — Walk-forward boundaries discarded holdings and miscounted fees
+
+- Symptom: a new fold reused the previous dollar value without marking carried
+  shares at the new close, losing the boundary return and charging fresh buys.
+- Fix: carry shares, mark them at the boundary, and solve for final equity
+  including transaction costs on executed trades, including fee-financing trades.
+  When exact fully invested targets are infeasible under fixed fees, fail clearly.
+- Regression tests: `tests/test_analysis_backtest_engine.py` and
+  `tests/test_analysis_transaction_costs.py` check continuity and conservation.
+
 ### 2026 — `PySharpeError` escaped the rebalance script entry point
 
 - Symptom: running `uv run scripts/rebalance.py --portfolio nope` printed a raw
@@ -74,7 +93,7 @@
 - Grep guard: `rg -n "annualize_return\(" src/pysharpe/metrics.py` must not match
   inside `sortino_ratio`. Geometric compounding belongs to
   `annualize_return`/`cagr` and must stay out of arithmetic reward-to-risk
-  ratios; `sharpe_ratio`'s geometric numerator is tracked separately.
+  ratios, including `sharpe_ratio`.
 
 ### 2026 — Empty market-data series cannot prove freshness
 

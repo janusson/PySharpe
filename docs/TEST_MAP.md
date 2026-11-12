@@ -31,6 +31,7 @@ your change instead of the full suite every time.
 
 ## `test_metrics.py`
 - `pysharpe.metrics`
+- Arithmetic historical Sharpe, multiple frequencies and finite observations.
 
 ## `test_optimization_base.py`
 - `pysharpe.exceptions`
@@ -111,6 +112,7 @@ your change instead of the full suite every time.
 - `pysharpe.analysis.backtest_engine`
 - `pysharpe.optimization.base`
 - Missing-price (NaN) handling incl. fully-missing asset columns
+- Walk-forward share continuity, boundary prices, changing targets and prefix stability.
 
 ## `test_tactical_momentum.py`
 - `pysharpe.analysis.tactical_momentum` (momentum signals, portfolio simulation, CAD/FX handling, costs, benchmarks, JSON contract)
@@ -130,6 +132,7 @@ your change instead of the full suite every time.
 
 ## `test_analysis_transaction_costs.py`
 - `pysharpe.analysis.backtest_engine` (spread/slippage/commission model, walk-forward costs, no-lookahead)
+- Carried-position transitions, fee-funded orders and value conservation.
 
 ## `test_resampling.py`
 - `pysharpe.validation.resampling` (PurgedKFold leakage guarantees, autocorrelation-decay gap sizing, regime bootstrapping)
