@@ -333,7 +333,9 @@ class HistoryLinker:
             # prices (lookahead bias).  Rows before the first available FX
             # rate are excluded, mirroring apply_fx_conversion's coverage
             # guardrail.
-            aligned_fx = fx_price.reindex(proxy_price.index).ffill()
+            aligned_fx = fx_price.reindex(proxy_price.index)
+            order = proxy_price.index.argsort(kind="stable")
+            aligned_fx = aligned_fx.iloc[order].ffill().iloc[order.argsort()]
             if aligned_fx.isna().any():
                 logger.warning(
                     "Excluding %d proxy rows without FX rate coverage for %s.",

@@ -80,17 +80,27 @@ def _simulate_dca_reference(
     monthly_contribution: float,
     annual_return_rate: float,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Reference implementation matching simulate_dca: end-of-month contributions,
+    months+1 output points (0 through months)."""
     monthly_rate = (1 + annual_return_rate) ** (1 / 12) - 1
-    balances = np.zeros(months, dtype=float)
-    contributions = np.zeros(months, dtype=float)
+    # months + 1 points: 0 through months
+    n_points = months + 1
+    balances = np.zeros(n_points, dtype=float)
+    contributions = np.zeros(n_points, dtype=float)
+    months_index = np.arange(n_points, dtype=int)
+
+    # Month 0: initial investment only
     balances[0] = initial_investment
     contributions[0] = initial_investment
-    for month in range(1, months):
+
+    # Months 1..months: end-of-month contribution formula
+    # Balance_k = Balance_{k-1} * (1+r) + C
+    for month in range(1, n_points):
         contributions[month] = contributions[month - 1] + monthly_contribution
-        balances[month] = (balances[month - 1] + monthly_contribution) * (
-            1 + monthly_rate
+        balances[month] = (
+            balances[month - 1] * (1 + monthly_rate) + monthly_contribution
         )
-    months_index = np.arange(months, dtype=int)
+
     return months_index, contributions, balances
 
 

@@ -295,6 +295,7 @@ def optimise_from_prices(
     return_model: str = "shrinkage",
     base_currency: str = "CAD",
     max_weight: float = 1.0,
+    # FIXME: [API Contract] `shrinkage_floor` is accepted by the signature but omitted from the Args docstring, so the public contract is undocumented. Proposed fix: add `shrinkage_floor: Minimum shrinkage applied to the covariance estimator (default 0.3).` to the docstring Args section.
     shrinkage_floor: float = 0.3,
     execution_config: ExecutionConfig | None = None,
     proxy_map: dict[str, dict[str, object]] | None = None,

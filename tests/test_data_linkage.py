@@ -433,6 +433,48 @@ class TestHistoryLinkerStitched:
         assert len(stitched) == 6
         assert stitched.notna().all()
 
+    def test_stitched_series_unsorted_proxy_preserves_causal_fx_prefix(self):
+        class _UnsortedProxyFetcher(_HistoryFetcher):
+            def __init__(self, include_future: bool):
+                self.include_future = include_future
+
+            def fetch_history(self, ticker, **kwargs):
+                frame = super().fetch_history(ticker, **kwargs)
+                if ticker == "PROXY":
+                    # Keep the handover on Jan 5 in both histories, but place
+                    # the later FX observation before the earlier proxy rows.
+                    positions = (
+                        [7, 0, 2, 1, 3, 4, 5, 6]
+                        if self.include_future
+                        else list(range(7))
+                    )
+                    return frame.iloc[positions]
+                if ticker == "USDCAD=X":
+                    if self.include_future:
+                        return pd.DataFrame(
+                            {"Close": [2.0, 3.0]}, index=frame.index[[1, 7]]
+                        )
+                    return pd.DataFrame({"Close": [2.0]}, index=frame.index[[1]])
+                return frame
+
+        def stitch(include_future: bool) -> pd.Series:
+            return HistoryLinker(
+                proxy_map={"TARGET": "PROXY"},
+                fx_adjust=True,
+                fetcher=_UnsortedProxyFetcher(include_future),
+            ).get_stitched_series("TARGET", start_date="2020-01-01")
+
+        prefix = stitch(False)
+        full = stitch(True)
+        cutoff = pd.Timestamp("2020-01-07", tz="UTC")
+        assert pd.Timestamp("2020-01-01", tz="UTC") not in full.index
+        pd.testing.assert_series_equal(
+            full.loc[:cutoff], prefix.loc[:cutoff], check_freq=False
+        )
+        assert full.loc[pd.Timestamp("2020-01-03", tz="UTC")] == pytest.approx(
+            12.0 * (100.0 / 14.0)
+        )
+
     def test_stitched_series_fx_no_overlap_returns_target(self):
         """Zero FX overlap degrades gracefully to the raw target series."""
 

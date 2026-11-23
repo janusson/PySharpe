@@ -75,6 +75,59 @@
   inside `sortino_ratio`. Geometric compounding belongs to
   `annualize_return`/`cagr` and must stay out of arithmetic reward-to-risk
   ratios; `sharpe_ratio`'s geometric numerator is tracked separately.
+### 2026 — DCA horizon and contribution timing corrected
+
+- Symptom: `simulate_dca(months=N, ...)` returned only N data points (months 0
+  through N-1) and used a formula that grew the first monthly contribution
+  immediately, contradicting the documented "end of every month" deposit timing.
+  With $100 initially, $10/month, and 1% monthly rate, month-1 balance was
+  $111.10 instead of the correct $111.00 for end-of-month deposits.
+- Root cause: the vectorized formula `C * growth_factor * (powers - 1) / r`
+  assumes contributions at the beginning of each period (they earn a full
+  period's growth), but the docstring and standard DCA convention specify
+  end-of-period contributions. The output length also omitted the final month N
+  balance after N contributions.
+- Fix: changed the output to `months + 1` points (month 0 through month N)
+  with the correct end-of-month formula:
+  `Balance_k = P * (1+r)^k + C * ((1+r)^k - 1) / r` for k = 0..N.
+  Month 0 shows the initial investment; months 1..N show the balance after
+  each month's growth and end-of-month contribution. The zero-rate formula is
+  `Balance_k = P + C * k`.
+- Regression tests: `tests/test_visualization_frontier.py::test_simulate_dca_returns_expected_series`,
+  `test_dca_projection_final_balance` validate the new output length, contribution
+  schedule, and balance formula for both zero and nonzero rates.
+- Guardrail: `grep -rn "growth_factor \* (powers - 1)" src/pysharpe/visualization/dca.py`
+  must not match; the corrected formula uses `(powers - 1) / monthly_rate`
+  without the extra `growth_factor` multiplier.
+
+### 2026 — Dashboard analysis cache omitted price contents
+
+- Symptom: replacing an uploaded price history with different values but the
+  same tickers, dates, weights, and return basis reused the previous analysis,
+  even when the user requested analysis again.
+- Root cause: the session cache compared control values but not the actual
+  selected price frame. Mutating that frame in place had the same effect.
+- Fix: compare the current price frame with an independent snapshot before
+  reusing the cached analysis. This does not refresh upstream data or verify
+  its freshness, source vintage, or point-in-time availability.
+- Regression tests: `tests/test_app_analysis_cache.py` exercises replacement,
+  in-place mutation, frame-structure changes, and unchanged-frame reuse.
+
+### 2026 — Chronological filling and calendar boundaries
+
+- Forward-fill in input row order is unsafe when timestamps are unsorted: a
+  future observation can fill an earlier row. FX conversion and dashboard
+  cleaning now fill chronologically. Synthetic prefix regressions are in
+  `tests/test_fx_adjustment.py`, `tests/test_data_linkage.py` and
+  `tests/test_app_helpers.py`. Other forward-fill sites require their own
+  ordering and staleness review; a search alone cannot establish causality.
+- Treating the final input row as a period end made calendar rebalance events
+  and fees change when future data was appended. Calendar rebalances now run
+  at the first observed close in a new period, after marking existing holdings.
+  `tests/test_analysis_backtest_engine.py` checks prefix invariance and exact
+  values across monthly, quarterly and annual boundaries.
+- See [temporal leakage](temporal_leakage.md) for unresolved issues, assumptions,
+  and the distinction between retrospective and point-in-time calculations.
 
 ### 2026 — Empty market-data series cannot prove freshness
 
@@ -234,8 +287,8 @@
   they were lost in commit 963360f when `test_data_linkage_stitched.py` was
   removed without merging, which left the TEST_MAP's "stitched proxy-history
   coverage" claim inaccurate.
-- Grep guard: `grep -rn 'bfill()' src/pysharpe/data/ --include='*.py'` must
-  be empty (the FX guardrail now holds in every data-pipeline path).
+- Guard: exercise FX coverage and prefix-invariance tests; a text search for
+  `bfill` is only a supplementary review and cannot establish causal alignment.
 
 ### 2026 — Streamlit `use_container_width` deprecated: use `width="stretch"`
 
@@ -375,8 +428,8 @@
   are excluded rather than clamped.  Every adjacent test-fold pair is now
   separated by ≥ embargo observations by construction.
 - Regression tests: `tests/test_resampling.py::TestPurgedKFoldLeakagePrevention`
-- Grep guard: `grep -rn "test_end_idx >= n" src/pysharpe/validation/resampling.py`
-  must be empty.
+- Guard: exercise the fold separation tests; the same expression also occurs
+  in a valid defensive check, so a text-only absence rule is invalid.
 
 ### 2026 — Walk-forward backtests silently ignored transaction costs
 
@@ -412,6 +465,58 @@
   `TypeError` is still raised for non-DataFrame inputs.
 - Guardrail: `grep -rn "except ValueError" src/pysharpe | grep -i -E "shrink|cov"`
   should be empty.
+
+### 2026 — `PySharpeError` escaped the rebalance script entry point
+
+- Symptom: running `uv run scripts/rebalance.py --portfolio nope` printed a raw
+  traceback instead of a one-line `Error: ...` message with exit code 1.
+- Root cause: `execution/rebalance.py::main()` caught only
+  `(FileNotFoundError, OSError, ValueError)`, but every PySharpe domain error
+  (`DataValidationError`, `ExecutionConfigError`, `DataIngestionError`)
+  subclasses `PySharpeError(Exception)` — **not** `ValueError`.  `cli.py` already
+  caught `PySharpeError`; the script path did not.
+- Fix: add `PySharpeError` to both `except` tuples in `main()`.
+- Guardrail: any new CLI/script entry point must catch `PySharpeError`
+  alongside `OSError`/`ValueError`; `grep -rn "except (" scripts src/pysharpe/cli.py`
+  should show no bare `ValueError`-only handler around pipeline calls.
+- Regression tests: `tests/test_execution_rebalance.py`
+  (`test_main_returns_error_when_artifacts_are_missing`,
+  `test_main_returns_error_for_domain_validation_failure`).
+
+### 2026 — Blank account labels divided the multi-account cash split by zero
+
+- Symptom: `ZeroDivisionError: division by zero` from
+  `build_rebalance_plan` when the holdings CSV carried an `account` column
+  whose values were blank (e.g. trailing comma rows).
+- Root cause: `pandas.Series.unique()` on `["", "", ""]` yields one entry
+  (the empty string), so `accounts` was non-empty and reached
+  `new_cash / len(accounts)`, whose integer count was then zero after
+  filtering; the empty label had also already been treated as a real account.
+- Fix: `_load_holdings_frame` strips and validates account labels right after
+  detecting the `account` column, raising `DataValidationError` that names the
+  offending tickers instead of silently dropping them.
+- Guardrail: never rely on `unique()` to prove that a label column is
+  populated — validate for blank/NaN labels before grouping or dividing by
+  `len(unique)`.
+- Regression tests: `tests/test_execution_rebalance.py`
+  (`test_load_holdings_frame_rejects_blank_account_labels`,
+  `test_build_rebalance_plan_rejects_blank_accounts_end_to_end`).
+
+### 2026 — Single-column portfolio CSV headers became phantom tickers
+
+- Symptom: a portfolio file containing only `ticker` on the first line and
+  symbols below produced a portfolio whose first symbol was literally
+  `"ticker"`, which then failed price download and skewed weights.
+- Root cause: `data/portfolio.py::read_tickers` only looked for a known
+  `ticker`/`symbol`/`name` header inside the comma-delimited branch.  A
+  one-column file has no comma, so it fell through to the newline-delimited
+  branch where every line — header included — is a ticker.
+- Fix: strip a leading `ticker`/`symbol`/`name` token (case-insensitive) from
+  the newline-delimited branch as well; the header list is now the shared
+  `_TICKER_HEADERS` constant.
+- Regression tests: `tests/test_portfolio_repository.py`
+  (`test_read_tickers_bare_column_header_is_not_a_ticker`,
+  `test_read_tickers_bare_column_header_only_returns_empty`).
 
 ### 2026 — Zero-variance assets in HRP bisection
 
@@ -564,7 +669,9 @@ bug that shipped and was later fixed — the goal is to prevent recurrence.
      (no sample-covariance fallback).
   4. ``_fallback_result()`` was removed entirely.
 - **Regression test**: ``test_sharpe_optimizer_optimize_raises_on_failure``
-- **Grep guard**: ``grep -rn '_fallback_result\|if not result.success' src/pysharpe/ --include='*.py'``
+- **Guard**: `test_sharpe_optimizer_optimize_raises_on_failure` checks the
+  behavior. `if not result.success` also matches valid error handling and is
+  not by itself evidence of a fallback.
 
 ### 2026 — MER deduction requires an explicit return basis
 
@@ -685,7 +792,9 @@ bug that shipped and was later fixed — the goal is to prevent recurrence.
 Before declaring any change "done", verify:
 
 - [ ] All MER values are decimal fractions (< 0.10)?
-- [ ] No `.bfill()` on time-series data?
+- [ ] No future-dependent filling of historical time-series data? Test prefix
+  invariance as well as searching for `.bfill()`; chronological forward-fill
+  also requires an explicit staleness policy.
 - [ ] FX conversion excludes rows without rate coverage instead of backfilling?
 - [ ] `AssetTaxCharacteristics` income fractions sum to 1.0?
 - [ ] Caches invalidated properly (mtime keys, `cache_clear()` in tests)?

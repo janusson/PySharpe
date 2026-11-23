@@ -67,7 +67,7 @@ your change instead of the full suite every time.
 - `pysharpe.optimization.models`
 
 ## `test_fx_adjustment.py`
-- `pysharpe.data.fetcher`
+- `pysharpe.data.fetcher` (including unsorted FX prefix invariance)
 
 ## `test_data_fetcher_cache.py`
 - `pysharpe.data.fetcher`
@@ -84,7 +84,7 @@ your change instead of the full suite every time.
 ## `test_data_linkage.py`
 - `pysharpe.data.linkage`
 - `pysharpe.data.fetcher`
-- Stitched proxy-history coverage (merged from the former `test_data_linkage_stitched.py`)
+- Stitched proxy-history coverage, including unsorted FX prefix invariance (merged from the former `test_data_linkage_stitched.py`)
 
 ## `test_cli.py`
 - `pysharpe.cli`
@@ -111,6 +111,7 @@ your change instead of the full suite every time.
 - `pysharpe.analysis.backtest_engine`
 - `pysharpe.optimization.base`
 - Missing-price (NaN) handling incl. fully-missing asset columns
+- Calendar rebalance prefix invariance and first-observed-close boundary timing
 
 ## `test_tactical_momentum.py`
 - `pysharpe.analysis.tactical_momentum` (momentum signals, portfolio simulation, CAD/FX handling, costs, benchmarks, JSON contract)
@@ -132,7 +133,7 @@ your change instead of the full suite every time.
 - `pysharpe.analysis.backtest_engine` (spread/slippage/commission model, walk-forward costs, no-lookahead)
 
 ## `test_resampling.py`
-- `pysharpe.validation.resampling` (PurgedKFold leakage guarantees, autocorrelation-decay gap sizing, regime bootstrapping)
+- `pysharpe.validation.resampling` (fold separation, autocorrelation-decay gap sizing, regime bootstrapping; separation does not establish causal training)
 
 ## `test_validation_metrics.py`
 - `pysharpe.validation.metrics` (DSR incl. Lo θ adjustment, effective trials)
@@ -158,7 +159,13 @@ your change instead of the full suite every time.
 - `pysharpe.optimization.models`
 
 ## `test_app_helpers.py`
-- `app`
+- `app` (including chronological dashboard fill prefix invariance)
+
+## `test_app_analysis_cache.py`
+- `app` (analysis cache invalidation when selected price data changes)
+
+## `test_offline_example.py`
+- `demo.py` and `pysharpe.app.offline_example` (offline first-run flow and synthetic price comparison)
 
 ## `test_backtest_page.py`
 - `pysharpe.analysis.backtest_engine`
@@ -205,7 +212,7 @@ your change instead of the full suite every time.
 | `analysis/tactical_walk_forward.py` | `pytest tests/test_tactical_momentum.py` |
 | `analysis/tactical_momentum.py` trend rules | `pytest tests/test_tactical_extensions.py tests/test_tactical_momentum.py` |
 | `analysis/portfolio_overlap.py` | `pytest tests/test_tactical_extensions.py` |
-| `app.py`, `app/*.py` | `pytest tests/test_app_streamlit.py tests/test_app_helpers.py` |
+| `app.py`, `app/*.py`, `demo.py` | `pytest tests/test_app_streamlit.py tests/test_app_helpers.py tests/test_app_analysis_cache.py tests/test_offline_example.py` |
 | `cli.py` | `pytest tests/test_cli.py` |
 | `config.py` | `pytest tests/test_config.py tests/test_2d_allocation.py` |
 | `data/collation.py` | `pytest tests/test_collation.py` |

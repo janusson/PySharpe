@@ -272,6 +272,7 @@ def sharpe_ratio(
     if np.isclose(annualised_volatility, 0.0):
         raise ValueError("Volatility is zero; Sharpe ratio undefined.")
 
+    # TODO: [Type Safety] `cast(float, ...)` bypasses runtime checks; annualize_return can return pd.Series. Proposed: narrow with isinstance(annualised_return, (float, np.floating)) (and volatility likewise) or raise TypeError instead of casting.
     excess_return = cast(float, annualised_return) - risk_free_rate
     return float(excess_return / cast(float, annualised_volatility))
 

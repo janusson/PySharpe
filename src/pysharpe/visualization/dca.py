@@ -52,17 +52,19 @@ def simulate_dca(
     Parameters
     ----------
     months:
-        Number of months to project. Must be greater than zero.
+        Number of monthly contribution periods to project. Must be greater than zero.
+        The result contains ``months + 1`` data points: month 0 (initial investment)
+        through month ``months`` (after the final contribution).
     initial_investment:
-        Lump sum deployed at month zero.
+        Lump sum deployed at month zero (start of the projection).
     monthly_contribution:
-        Amount invested at the end of every month.
+        Amount invested at the end of each month (months 1 through ``months``).
     annual_return_rate:
         Expected annual compound rate (expressed as 0.10 for 10%).
     Example:
         >>> from pysharpe.visualization.dca import simulate_dca
         >>> simulate_dca(months=3, initial_investment=100.0, monthly_contribution=10.0, annual_return_rate=0.12).final_balance()  # doctest: +ELLIPSIS
-        121...
+        134...
     """
 
     if months <= 0:
@@ -71,7 +73,9 @@ def simulate_dca(
     if annual_return_rate <= -1:
         raise ValueError("annual_return_rate must be greater than -100%")
 
-    month_index = np.arange(months, dtype=int)
+    # Month indices 0 through months (inclusive), giving months + 1 data points
+    month_index = np.arange(months + 1, dtype=int)
+    # Cumulative contributions: initial + k * monthly for k = 0..months
     contributions = initial_investment + monthly_contribution * month_index.astype(
         float
     )
@@ -79,13 +83,19 @@ def simulate_dca(
     monthly_rate = (1 + annual_return_rate) ** (1 / 12) - 1
     growth_factor = 1.0 + monthly_rate
 
+    # Growth factor ^ k for k = 0..months
     powers = growth_factor ** month_index.astype(float)
-    balances = powers * initial_investment
 
+    # Balance formula for end-of-month contributions:
+    # Balance_k = P * (1+r)^k + C * ((1+r)^k - 1) / r  for r != 0
+    # Balance_k = P + C * k                            for r == 0
     if not np.isclose(monthly_rate, 0.0):
-        balances += monthly_contribution * growth_factor * (powers - 1) / monthly_rate
+        balances = (
+            initial_investment * powers
+            + monthly_contribution * (powers - 1) / monthly_rate
+        )
     else:
-        balances += monthly_contribution * month_index.astype(float)
+        balances = initial_investment + monthly_contribution * month_index.astype(float)
 
     balances = balances.astype(float)
 

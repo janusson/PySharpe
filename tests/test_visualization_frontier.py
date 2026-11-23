@@ -150,17 +150,22 @@ def test_simulate_dca_returns_expected_series():
     )
 
     assert isinstance(projection, DCAProjection)
-    assert len(projection.months) == 3
+    # months=3 gives 4 data points: month 0 through month 3
+    assert len(projection.months) == 4
+    np.testing.assert_array_equal(projection.months, np.array([0, 1, 2, 3]))
     np.testing.assert_array_equal(
-        projection.contributions, np.array([1000.0, 1100.0, 1200.0])
+        projection.contributions, np.array([1000.0, 1100.0, 1200.0, 1300.0])
     )
 
     monthly_rate = (1 + 0.12) ** (1 / 12) - 1
-    expected_balance_month_1 = (1000.0 + 100.0) * (1 + monthly_rate)
-    expected_balance_month_2 = (expected_balance_month_1 + 100.0) * (1 + monthly_rate)
+    growth_factor = 1.0 + monthly_rate
+    # End-of-month contribution formula:
+    # Balance_k = P * (1+r)^k + C * ((1+r)^k - 1) / r
+    powers = growth_factor ** np.array([0.0, 1.0, 2.0, 3.0])
+    expected_balances = 1000.0 * powers + 100.0 * (powers - 1) / monthly_rate
     np.testing.assert_allclose(
         projection.balances,
-        np.array([1000.0, expected_balance_month_1, expected_balance_month_2]),
+        expected_balances,
     )
 
 
@@ -248,5 +253,6 @@ def test_dca_projection_final_balance():
         annual_return_rate=0.06,
     )
 
-    assert projection.final_contribution() == pytest.approx(1000 + 200 * 5)
+    # months=6 gives 7 data points, final contribution = initial + 6 * monthly
+    assert projection.final_contribution() == pytest.approx(1000 + 200 * 6)
     assert projection.final_balance() > projection.final_contribution()
