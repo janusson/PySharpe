@@ -28,6 +28,7 @@ from scipy.spatial.distance import pdist
 from pysharpe.exceptions import DataValidationError
 
 from .estimators import prepare_returns
+from .models import OptimisationResult
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -116,12 +117,14 @@ class HierarchicalRiskParity:
             # Listwise-delete missing observations (never backfilled) and
             # validate structure; min_assets=1 so the N≥2 check below keeps
             # its own, more specific error.
-            returns = prepare_returns(returns, min_observations=3, min_assets=1)
-            self._tickers: list[str] = list(returns.columns)
+            clean_returns = prepare_returns(returns, min_observations=3, min_assets=1)
+            self._returns: pd.DataFrame | None = clean_returns.copy()
+            self._tickers: list[str] = list(clean_returns.columns)
             # .cov() may return a DataFrame with read‑only underlying arrays;
             # take an explicit mutable copy.
-            self._cov: pd.DataFrame = returns.cov().copy()
+            self._cov: pd.DataFrame = clean_returns.cov().copy()
         else:
+            self._returns = None
             cov = (
                 pd.DataFrame(cov_matrix).copy()
                 if not isinstance(cov_matrix, pd.DataFrame)
@@ -430,6 +433,57 @@ class HierarchicalRiskParity:
             weights,
             index=[self._tickers[i] for i in sorted_indices],
             name="weight",
+        )
+
+    def optimize_result(self, risk_free_rate: float = 0.0) -> OptimisationResult:
+        """Run the full HRP pipeline and return a structured OptimisationResult.
+
+        Parameters
+        ----------
+        risk_free_rate : float, default 0.0
+            Annualized risk-free rate used to compute the Sharpe ratio.
+
+        Returns
+        -------
+        OptimisationResult
+            Unified optimization result containing weights, expected return,
+            volatility, Sharpe ratio, and estimator metadata.
+        """
+        weights_series = self.optimize()
+        weights_dict: dict[str, float] = {
+            str(k): float(v) for k, v in weights_series.to_dict().items()
+        }
+        w = np.array([weights_dict.get(t, 0.0) for t in self._tickers], dtype=float)
+        cov_matrix = self._cov.values
+        daily_var = float(w.T @ cov_matrix @ w)
+        daily_vol = float(np.sqrt(np.maximum(0.0, daily_var)))
+
+        # If returns were provided, annualize metrics (252 trading days)
+        if self._returns is not None:
+            mean_daily = self._returns[self._tickers].mean(axis=0).values
+            exp_ret = float(np.sum(w * mean_daily) * 252.0)
+            vol_ann = float(daily_vol * np.sqrt(252.0))
+        else:
+            exp_ret = 0.0
+            vol_ann = daily_vol
+
+        sr = float((exp_ret - risk_free_rate) / vol_ann) if vol_ann > 1e-12 else 0.0
+
+        return OptimisationResult(
+            name="hrp_portfolio",
+            weights=weights_dict,
+            expected_return=exp_ret,
+            volatility=vol_ann,
+            sharpe_ratio=sr,
+            status="optimal",
+            diagnostics={
+                "ridge_applied": self._ridge_applied,
+                "tickers": list(self._tickers),
+            },
+            estimator_metadata={
+                "method": "hierarchical_risk_parity",
+                "risk_free_rate": risk_free_rate,
+            },
         )
 
     @property

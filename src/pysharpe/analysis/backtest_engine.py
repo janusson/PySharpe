@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -47,7 +47,7 @@ class HistoricalBacktester:
     def __init__(
         self,
         prices: pd.DataFrame,
-        target_weights: dict[str, float],
+        target_weights: Mapping[str, float],
         initial_capital: float = 10000.0,
         rebalance_freq: str | None = None,
         abs_band: float | None = None,
@@ -111,7 +111,7 @@ class HistoricalBacktester:
             )
 
         self.prices = prices.dropna().sort_index()
-        self.target_weights = target_weights
+        self.target_weights = dict(target_weights)
         self.initial_capital = initial_capital
         self.rebalance_freq = rebalance_freq
         self.abs_band = abs_band
@@ -380,20 +380,9 @@ class HistoricalBacktester:
 
             # 3. Execute Rebalance or Record Drift
             if should_rebalance:
-                # Calculate required trades before fees
-                ideal_target_shares = (total_value * self.targets) / current_prices
-                shares_traded = np.abs(ideal_target_shares - current_shares)
-                dollars_traded = shares_traded * current_prices
-
-                # Apply transaction costs (spread + slippage + commissions),
-                # computed only from today's prices and holdings.
-                num_trades = np.sum(dollars_traded > 1e-4)
-                total_fees = self._transaction_costs(
-                    float(np.sum(dollars_traded)), int(num_trades)
-                )
-
-                # Deduct fees
-                if total_fees >= total_value:
+                # Calculate self-financing post-fee capital and target share allocation
+                actual_capital = self._carried_starting_capital(asset_values)
+                if actual_capital <= 0.0:
                     # Costs consume the entire portfolio — record the wipe-out
                     # and stop simulating (no negative-share artefacts).
                     total_value = 0.0
@@ -401,7 +390,7 @@ class HistoricalBacktester:
                     daily_weights[t] = current_weights
                     current_shares = np.zeros(n_assets)
                     break
-                total_value -= total_fees
+                total_value = actual_capital
 
                 # Recalculate shares with adjusted capital
                 current_shares = (total_value * self.targets) / current_prices

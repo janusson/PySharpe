@@ -5,6 +5,15 @@ your change instead of the full suite every time.
 
 ---
 
+## `test_reliability_defects.py`
+- `pysharpe.data.fetcher` (`DuckDBCachedPriceFetcher` index handling, schema preservation without fabricated zeros, memory DB persistence; `apply_fx_conversion` offline ticker resolution and fail-closed handling)
+- `pysharpe.__init__` (top-level `__all__` deduplication and public API export resolution for `cagr`, `maximum_drawdown`, `PortfolioOptimizer`)
+
+## `test_math_numerical_defects.py`
+- `pysharpe.optimization.expected_returns` (Bayes-Stein shrinkage frequency invariance)
+- `pysharpe.optimization.sharpe_optimizer` (2D multi-account portfolio max_weight constraint enforcement)
+- `pysharpe.optimization.estimators` (Ledoit-Wolf nonlinear shrinkage Hilbert transform ESD normalization)
+
 ## `test_tax_location.py`
 - `pysharpe.optimization.tax_location`
 - `pysharpe.execution.rebalance` (tax-engine integration: `build_rebalance_plan` with `TaxProfile`/`AssetTaxCharacteristics`)

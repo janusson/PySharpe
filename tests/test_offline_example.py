@@ -13,6 +13,8 @@ from streamlit.testing.v1 import AppTest
 
 from pysharpe.app.offline_example import _example_prices, _price_multipliers
 
+DEMO_SCRIPT = Path(__file__).resolve().parents[1] / "demo.py"
+
 
 def test_example_chart_matches_hand_computed_price_multipliers():
     prices = _example_prices()
@@ -45,7 +47,7 @@ def test_first_run_example_loads_without_network_or_portfolio(monkeypatch):
         yf.download("FAKE")
     attempted.clear()
 
-    at = AppTest.from_file("demo.py", default_timeout=60).run()
+    at = AppTest.from_file(str(DEMO_SCRIPT), default_timeout=60).run()
     assert not at.exception
     assert at.button[0].label == "Load example dataset"
     assert not at.metric
@@ -114,7 +116,7 @@ assert 'pysharpe.app.data' not in sys.modules
 
 
 def test_example_does_not_replace_research_session_state():
-    at = AppTest.from_file("demo.py", default_timeout=60)
+    at = AppTest.from_file(str(DEMO_SCRIPT), default_timeout=60)
     at.session_state["data_state"] = {"source": "upload", "marker": "keep"}
     at.session_state["analysis_state"] = {"marker": "keep"}
     at.run()

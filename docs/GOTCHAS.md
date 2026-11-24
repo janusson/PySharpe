@@ -1,5 +1,96 @@
 # Gotchas
 
+### 2026 — DuckDB price cache crash on unnamed index and schema mutation with fabricated zeros
+
+- Symptom: `DuckDBCachedPriceFetcher` crashed on insertion with `duckdb.ConversionException: Conversion Error: Could not convert string '0.0' to TIMESTAMP` when caching a DataFrame with an unnamed index (e.g. `df.index.name is None`). For DataFrames missing standard OHLCV columns (e.g. Close-only or Adjusted Close), cache hits mutated the schema by returning synthetic columns padded with `0.0`.
+- Root cause: `df.reset_index()` generates a column named `"index"` when `df.index.name is None`. The cache insert code assumed the index column was always named `"Date"`, failed to remap `"index"` to `"date_val"`, and subsequently populated `date_val` with default float `0.0`, triggering a DuckDB type mismatch. Furthermore, missing price fields were populated with `0.0` rather than `NULL`/`None`, corrupting downstream return calculations with -100% price crashes or zero division.
+- Fix: Handled `df.index.name is None` during `reset_index()` by checking for `"index"` and renaming to `"date_val"`. Stored serialized metadata (`stored_columns`, `orig_index_name`) in `cache_metadata`, filled missing schema columns with `None` (SQL `NULL`), and restored the exact original column structure and index name on cache hit. Persisted `:memory:` DuckDB connections across calls on the same fetcher instance.
+- Regression tests: `tests/test_reliability_defects.py::test_duckdb_cache_unnamed_index_does_not_crash`, `tests/test_reliability_defects.py::test_duckdb_cache_preserves_schema_without_fabricated_zeros`, `tests/test_reliability_defects.py::test_duckdb_cache_memory_database_persists_across_calls`.
+
+### 2026 — Silent FX conversion failure defaulting foreign assets to 1:1 CAD on network error
+
+- Symptom: In `apply_fx_conversion`, when fetching exchange rates or ticker currency metadata failed (e.g. offline execution, network timeouts, or yfinance rate limits), foreign currency assets (e.g. US-listed ETFs like VOO) were silently treated as CAD 1:1, introducing an unflagged ~35% valuation distortion.
+- Root cause: `apply_fx_conversion` caught `Exception` when querying `yf.Ticker(t).info` or `yf.Ticker(t).fast_info` and fell back to `currency = base_currency` ("CAD"), silently assuming all failed lookups were Canadian-denominated.
+- Fix: Added deterministic offline ticker resolution using `get_ticker_metadata`, proxy mappings (`proxy_map.json`), and Canadian exchange suffixes (`.TO`, `.V`, `.NE`, `.CN`). When a ticker is confirmed non-CAD or cannot be resolved, required explicit FX conversion via the provided fetcher or failed closed with an informative `ValueError` instead of silently distorting portfolio valuations.
+- Regression tests: `tests/test_reliability_defects.py::test_apply_fx_conversion_offline_us_ticker_converts_correctly`, `tests/test_reliability_defects.py::test_apply_fx_conversion_unresolvable_ticker_fails_closed`.
+
+### 2026 — Public API duplicate exports and unregistered core optimizer/metric symbols
+
+- Symptom: `pysharpe.__all__` contained duplicate export symbols (e.g. `AccountType`, `AssetTaxProfile`, `TaxProfile`, `calculate_withholding_tax_rate`), and core public symbols (such as `cagr`, `maximum_drawdown`, `PortfolioOptimizer`) could not be imported from top-level `pysharpe` despite being documented in the public interface.
+- Root cause: `_CONFIG_EXPORTS` in `src/pysharpe/__init__.py` declared symbols that were already included in `_EXPORT_MAP`, causing duplicates in `__all__ = ("__version__", *_CONFIG_EXPORTS, *_DIRECTORY_EXPORTS, *_EXPORT_MAP)`. Additionally, newly added metrics and optimizer classes were not registered in `_EXPORT_MAP`, `_METRIC_EXPORTS`, and the `TYPE_CHECKING` block.
+- Fix: Cleaned `_CONFIG_EXPORTS` to only declare non-duplicate config symbols, deduplicated `__all__` using `dict.fromkeys(...)`, and registered `cagr`, `maximum_drawdown`, and `PortfolioOptimizer` across `_METRIC_EXPORTS`, `_EXPORT_MAP`, and `TYPE_CHECKING`.
+- Regression tests: `tests/test_reliability_defects.py::test_public_api_no_duplicate_exports`, `tests/test_reliability_defects.py::test_public_api_imports_cagr_and_maximum_drawdown`, `tests/test_reliability_defects.py::test_public_api_imports_portfolio_optimizer`, `tests/test_reliability_defects.py::test_public_api_all_symbols_resolvable`.
+
+### 2026 — Streamlit 1.66+ relative path resolution failure in `AppTest.from_file`
+
+- Symptom: `tests/test_offline_example.py` failed with `FileNotFoundError: AppTest script not found at .../tests/demo.py` under Streamlit 1.66+.
+- Root cause: Streamlit 1.66+ resolves relative script paths relative to the test file's directory (`tests/`) rather than the current working directory repository root.
+- Fix: Explicitly anchored `demo.py` via `Path(__file__).resolve().parents[1] / "demo.py"`.
+- Regression tests: `tests/test_offline_example.py::test_offline_demo_loads_without_network`, `tests/test_offline_example.py::test_demo_renders_all_tabs`.
+
+### 2026 — Post-reroute minimum allocation scaling violating registered account contribution room caps
+
+- Symptom: `allocate_contribution` recommended allocations to registered accounts (e.g. TFSA, RRSP) that exceeded available contribution room (e.g. assigning $749.62 to TFSA despite a $500.00 room cap) and suppressed necessary spillover into taxable (`NON_REG`) accounts.
+- Root cause: `_allocate_with_dynamic_reroute` called `_apply_min_allocation(df, contribution_dollars, config)` as its final step. `_apply_min_allocation` defaulted to `source_col="raw_allocation"`, rescaling allocations proportionally across all assets without respecting account contribution limits and including both original registered rows and newly spawned overflow rows in `sub.sum()`, overriding room caps.
+- Fix: Removed the redundant `_apply_min_allocation` call from the end of `_allocate_with_dynamic_reroute` (since minimum allocation floors are already enforced during the dynamic reroute pass), preserving exact room constraints.
+- Regression tests: `tests/test_2d_allocation.py::TestAllocatorOverflow::test_registered_account_room_strictly_enforced_no_overcontribution`, `tests/test_2d_allocation.py::TestAllocatorOverflow::test_overflow_creates_new_row`.
+
+### 2026 — Post-buy weight denominator distortion triggering spurious taxable sales in cash-flow rebalancing
+
+- Symptom: In `allocate_contribution_cash_flow`, contributing new cash into a multi-account portfolio caused overweight assets that received no buys to be falsely flagged as exceeding the upper rebalance threshold (e.g. +200 bps drift), generating spurious taxable sales in `NON_REG` accounts even when incoming cash restored overall portfolio balance.
+- Root cause: `post_buy_weights` computed new asset weights using the post-buy portfolio value (`new_portfolio_value = total_portfolio_value + cash_amount`) for assets with buy orders, but fell back to unnormalized pre-buy weights (`current_weights[ticker]`) for unbought assets. Dividing unbought assets by the old smaller NAV distorted their post-buy weights upward by `cash_amount / total_portfolio_value`, triggering phantom threshold breaches (> 200 bps).
+- Fix: Normalized all assets (both bought and unbought) by `new_portfolio_value`: `post_buy_weights[ticker] = (ticker_values[ticker] + buys) / new_portfolio_value`.
+- Regression tests: `tests/test_cash_flow_rebalance.py::TestIntegrationWithGuardrail::test_no_false_taxable_sell_when_cash_restores_balance`, `tests/test_cash_flow_rebalance.py::TestIntegrationWithGuardrail::test_taxable_sell_triggered_post_buy`.
+
+### 2026 — Mid-simulation in-run rebalance fee undercharging and cash conservation break in `HistoricalBacktester`
+
+- Symptom: In `HistoricalBacktester.run()`, mid-simulation rebalancing at $t \ge 1$ broke cash conservation (`final_equity + paid_costs != pre_rebalance_equity`), undercharged turnover transaction costs, and executed uncounted secondary sales across zero-drift assets to cover fees.
+- Root cause: Mid-run rebalancing calculated ideal target shares using pre-fee NAV, deducted transaction costs from equity, and recomputed target shares with post-fee capital without recalculating executed turnover. This implicitly sold shares of non-rebalancing assets to fund transaction costs without counting those sales in `dollars_traded`, `num_trades`, or fee deduction.
+- Fix: Invoked `_carried_starting_capital(asset_values)` at $t \ge 1$ rebalancing events to solve the exact self-financing post-fee equity where `actual_capital + fees == pre_trade_value`.
+- Regression tests: `tests/test_analysis_transaction_costs.py::test_in_run_rebalance_conserves_value_with_exact_executed_costs`, `tests/test_analysis_transaction_costs.py::test_carried_transition_conserves_value_with_executed_costs`.
+
+### 2026 — Dimensional scaling error in taxable account income tax drag calculation
+
+- Symptom: In taxable (`NON_REG`) accounts, `compute_income_tax_drag` calculated effective tax drag as an unscaled marginal tax rate on distributions (e.g. 0.2757 or 0.4500). When subtracted from annualized expected return ($r_{adj} = r - \text{drag}$), expected return was reduced by 27.57%–45.00% (turning a 6% return into -21.57% net return) and portfolio X-ray reported 2757–4500 bps of annual drag.
+- Root cause: `compute_income_tax_drag` evaluated the tax rate on distributions without multiplying by the asset's annual `distribution_yield`. Total portfolio NAV was being penalized by the marginal rate itself rather than the distributed cash-flow yield ($\text{drag} = \text{distribution\_yield} \times \tau_{dist}$).
+- Fix: Added `distribution_yield: float | None` to `AssetTaxCharacteristics`, required it for taxable account evaluations, and scaled income drag by `distribution_yield`: $\text{drag} = \text{distribution\_yield} \times \sum (f_i \cdot \tau_i)$.
+- Regression tests: `tests/test_tax_location.py::test_income_tax_drag_scales_with_distribution_yield`, `tests/test_analysis_xray.py::test_non_registered_income_drag_is_flagged`.
+
+### 2026 — US equity default income fractions miscategorized as Canadian eligible dividends
+
+- Symptom: Direct US equities (e.g., VOO) instantiated without explicit income fractions were defaulted to `income_frac_eligible_dividends=1.0` and `income_frac_foreign_income=0.0`, granting US dividends the Canadian Dividend Tax Credit (DTC) and understating tax drag by ~17% in taxable accounts.
+- Root cause: Under Canadian ITA s. 89(1) & 121, foreign corporations cannot pay eligible dividends; all foreign distributions are taxable at full marginal rates as foreign non-business income. `AssetTaxCharacteristics` defaulted to Canadian eligible dividend splits for all assets.
+- Fix: Added `__post_init__` check in `AssetTaxCharacteristics`: when `is_us_domiciled=True` or `is_cad_wrapped_us_equity=True`, default fractions auto-correct to `income_frac_foreign_income=1.0` and `income_frac_eligible_dividends=0.0` unless explicitly specified.
+- Regression tests: `tests/test_tax_location.py::test_us_equity_defaults_to_foreign_income`, `tests/test_tax_location.py::test_cad_wrapped_us_equity_defaults_to_foreign_income`.
+
+### 2026 — CAD-wrapped US equity withholding tax documentation and account normalization
+
+- Symptom: Docstrings claimed 15% US Foreign Withholding Tax (FWT) on Canadian-wrapped US equities (e.g. VFV, QQC) is unrecoverable across *all* account types, while code correctly returned `0.0` for `NON_REG` accounts, creating confusion between engine behavior and documentation.
+- Root cause: Canadian-wrapped US ETFs hold US securities internally where 15% FWT is deducted before fund distribution. In registered accounts (TFSA, FHSA, RRSP, RRIF), this fund-level withholding is lost (unrecoverable). In taxable (`NON_REG`) accounts, the foreign tax is reported on T3 Box 34 and recoverable as a Foreign Tax Credit (FTC) against Canadian tax, so no net withholding drag is assessed.
+- Fix: Updated docstrings in `compute_fwt_drag` to clearly explain the structural difference between registered and taxable accounts under Canadian tax rules, and ensured `_normalize_account` validates inputs before any return branch.
+- Regression tests: `tests/test_tax_location.py::test_cad_wrapped_us_equity_withholding_drag_by_account_type`, `tests/test_tax_location.py::test_unknown_tax_inputs_refused`.
+
+### 2026 — Frequency and dimension scaling error in Jorion Bayes-Stein shrinkage
+
+- Symptom: `shrinkage_expected_return(prices, method="bayes_stein", frequency=252)` produced shrinkage intensities $\phi \approx 0.03$ (only 3% shrinkage toward the grand mean), while monthly data over the exact same period produced $\phi \approx 0.44$, creating a $13.8\times$ divergence across frequencies.
+- Root cause: Jorion (1986, Eq. 17) defines $\lambda = T \cdot d^2_{period}$. When returns and covariance are annualized ($y_{ann} = f \cdot y_{period}$, $\Sigma_{ann} = f \cdot \Sigma_{period}$), the Mahalanobis deviation $\delta^2 = f \cdot d^2_{period}$ has dimension $[1/\text{year}]$. Multiplying by the number of observation rows $T$ resulted in scaling by $T \cdot f$, inflating the penalty term in the denominator by $f = 252\times$ and collapsing shrinkage.
+- Fix: Scale the penalty by the sample length in years $\tau = T / f$: $\phi = \frac{N+2}{(N+2) + \tau \cdot \delta^2}$.
+- Regression test: `tests/test_math_numerical_defects.py::test_bayes_stein_frequency_scaling_invariance`.
+
+### 2026 — 2D Multi-Account Maximum Weight Ceiling Violation in `SharpeOptimizer`
+
+- Symptom: In a multi-account portfolio (e.g. TFSA 50%, RRSP 50%) with `max_weight=0.40`, `SharpeOptimizer` allocated 40% of the portfolio to ETF_A in TFSA and 40% to ETF_A in RRSP, resulting in an aggregate 80% portfolio concentration and doubling the allowable risk ceiling.
+- Root cause: The 2D decision variable vector $w \in \mathbb{R}^{N \times M}$ had individual variable bounds $0 \le w_{i, j} \le \text{max\_weight}$, but omitted the asset-level sum constraint $\sum_{j=1}^M w_{i, j} \le \text{max\_weight}$.
+- Fix: Added linear inequality constraints $\sum_{j=1}^M w_{i, j} \le \text{max\_weight}$ for each asset $i \in \{1,\dots,N\}$ when `config.max_weight < 1.0` in 2D mode.
+- Regression test: `tests/test_math_numerical_defects.py::test_sharpe_optimizer_2d_max_weight_constraint_enforced`.
+
+### 2026 — Ledoit-Wolf Analytical Nonlinear Covariance Shrinkage Jackknife Hilbert Normalization Bias
+
+- Symptom: In `compute_nonlinear_shrinkage`, the Jackknife Hilbert transform values $h_i$ of the empirical spectral distribution were systematically biased by $N / (N-1) = 1.333\times$ (33.3% distortion for $N=4$ CAD ETFs), and biased by $>100\%$ in rank-deficient regimes $c \ge 1$ with multiple zero eigenvalues.
+- Root cause: `_shrink_eigenvalues_nonlinear` computed `np.mean(1.0 / diff[mask])`, which divides by $|mask| = N - 1$ (or $N - k$ when duplicate/zero eigenvalues exist) instead of $N$ (the total number of empirical eigenvalues in the spectral distribution as formulated in Ledoit & Wolf 2017 Eq. 3.6).
+- Fix: Replaced `np.mean(1.0 / diff[mask])` with `np.sum(1.0 / diff[mask]) / N`.
+- Regression test: `tests/test_math_numerical_defects.py::test_nonlinear_shrinkage_hilbert_transform_normalization`.
+
 ### 2026 — Carried walk-forward transitions must solve self-financing post-fee turnover
 
 - Symptom: `HistoricalBacktester(..., initial_shares=...)` broke dollar

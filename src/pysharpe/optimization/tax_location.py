@@ -239,6 +239,16 @@ class AssetTaxCharacteristics:
                 f"dividend_yield must be non-negative, got {self.dividend_yield}"
             )
 
+        if (
+            self.has_us_equity_exposure
+            and self.income_frac_interest == 0.0
+            and self.income_frac_eligible_dividends == 1.0
+            and self.income_frac_foreign_income == 0.0
+            and self.income_frac_capital_gains == 0.0
+        ):
+            object.__setattr__(self, "income_frac_eligible_dividends", 0.0)
+            object.__setattr__(self, "income_frac_foreign_income", 1.0)
+
         fractions = [
             self.income_frac_interest,
             self.income_frac_eligible_dividends,
@@ -604,6 +614,8 @@ def build_asset_characteristics(
     Parameters
     ----------
     ticker : str
+    distribution_yield : float or None
+        Annual taxable distribution yield estimate (decimal).
     dividend_yield : float
         Annual dividend yield estimate (decimal).
     proxy_meta : dict or None
@@ -663,6 +675,8 @@ def build_asset_characteristics_batch(
     ----------
     tickers : list[str]
         Ticker symbols to build characteristics for.
+    distribution_yield : float or None
+        Default annual taxable distribution yield for tickers without a custom value.
     dividend_yield : float
         Default annual dividend yield for tickers without a custom value.
     proxy_map : dict or None

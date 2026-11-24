@@ -7,7 +7,9 @@ from .black_litterman import (
     build_views_uncertainty,
     compute_implied_returns,
 )
+from .convex_optimizer import ConvexOptimizationResult, solve_convex_sharpe
 from .estimators import (
+    compute_covariance,
     compute_linear_shrinkage,
     compute_nonlinear_shrinkage,
     ensure_strictly_psd,
@@ -47,9 +49,12 @@ __all__ = [
     "build_asset_characteristics_batch",
     "blend_views",
     "build_views_uncertainty",
+    "compute_covariance",
     "compute_implied_returns",
     "compute_linear_shrinkage",
     "compute_nonlinear_shrinkage",
+    "ConvexOptimizationResult",
+    "solve_convex_sharpe",
     "ensure_strictly_psd",
     "prepare_returns",
 ]

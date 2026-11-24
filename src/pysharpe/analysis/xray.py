@@ -27,7 +27,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
-from typing import cast
+from typing import Any, cast
 
 import pandas as pd
 
@@ -355,7 +355,9 @@ def _tax_flags(
         if asset is None:
             continue
 
-        weight = cast(float, row.value_cad) / total_value if total_value > 0 else 0.0
+        weight = (
+            float(cast(Any, row.value_cad)) / total_value if total_value > 0 else 0.0
+        )
         fwt = engine.compute_fwt_drag(asset, account_type.value)
         fwt *= weight
         if fwt > 0.0:

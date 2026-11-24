@@ -508,12 +508,18 @@ def allocate_contribution_cash_flow(
     # 5. Evaluate taxable‑sell guardrail (post‑buy state)
     # ------------------------------------------------------------------
     # Recompute weights after buys for the guardrail evaluation.
-    post_buy_weights: dict[str, float] = dict(current_weights)
-    for ticker, acct_map in buy_orders.items():
-        total_buy = sum(acct_map.values())
-        post_buy_weights[ticker] = (
-            ticker_values.get(ticker, 0.0) + total_buy
-        ) / new_portfolio_value
+    # All assets (both bought and unbought) must be normalized by new_portfolio_value
+    # to prevent denominator distortion.
+    all_tickers: set[str] = {str(t) for t in target_weights.keys()} | {
+        str(t) for t in ticker_values.keys()
+    }
+    post_buy_weights: dict[str, float] = {
+        ticker: float(
+            (ticker_values.get(ticker, 0.0) + sum(buy_orders.get(ticker, {}).values()))
+            / new_portfolio_value
+        )
+        for ticker in all_tickers
+    }
 
     # Build the current_values structure for sell-amount sizing, aggregating
     # multiple rows for the same (ticker, account) and including post-buy

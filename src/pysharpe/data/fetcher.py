@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -107,18 +108,60 @@ def apply_fx_conversion(
     )
 
     for ticker in prices.columns:
+        currency = None
+        # Check metadata and proxy map first (offline resolution)
         try:
-            # Ticker.info can be slow/flaky, but is the source of truth for currency
-            ticker_info = yf.Ticker(ticker).info
-            currency = ticker_info.get("currency")
-        except Exception as exc:
-            logger.warning(
-                "Could not determine currency for %s: %s. Assuming %s.",
-                ticker,
-                exc,
-                base_currency,
-            )
-            currency = base_currency
+            from pysharpe.config import get_settings, get_ticker_metadata
+
+            settings = get_settings()
+            proxy_map = getattr(settings, "proxy_map", None)
+            meta = get_ticker_metadata(ticker, proxy_map=proxy_map)
+            if meta.get("is_cad_denominated") and base_currency.upper() == "CAD":
+                currency = "CAD"
+            elif meta.get("is_us_domiciled") and not meta.get("is_cad_denominated"):
+                currency = "USD"
+            elif proxy_map:
+                for p_cfg in proxy_map.values():
+                    if isinstance(p_cfg, dict) and p_cfg.get("proxy") == ticker:
+                        if p_cfg.get("fx_adjust"):
+                            currency = "USD"
+                        break
+        except Exception:
+            pass
+
+        # Suffix-based conventions
+        if currency is None:
+            ticker_upper = ticker.upper()
+            if any(
+                ticker_upper.endswith(s)
+                for s in (".TO", ".V", ".VN", ".NE", ".NEO", ".CN", ".CSE")
+            ):
+                currency = "CAD"
+            elif "-USD" in ticker_upper:
+                currency = "USD"
+
+        # Attempt remote currency resolution via yfinance if not determined offline
+        if currency is None:
+            try:
+                ticker_info = yf.Ticker(ticker).info
+                currency = ticker_info.get("currency")
+            except Exception as exc:
+                logger.warning(
+                    "Could not determine currency for %s remotely: %s.",
+                    ticker,
+                    exc,
+                )
+
+        # Fallback for standard US tickers when offline
+        if currency is None:
+            ticker_upper = ticker.upper()
+            if "." not in ticker_upper and ticker_upper.isalpha():
+                currency = "USD"
+            else:
+                raise ValueError(
+                    f"Could not determine currency for {ticker!r}: offline metadata unavailable "
+                    f"and remote lookup failed. Cannot safely convert to {base_currency}."
+                )
 
         if not currency or currency.upper() == base_currency.upper():
             continue
@@ -244,7 +287,20 @@ class DuckDBCachedPriceFetcher(PriceFetcher):
     def __init__(self, fetcher: PriceFetcher, db_path: str | None = None) -> None:
         self.fetcher = fetcher
         self.db_path = db_path or _default_duckdb_cache_path()
+        self._mem_conn = None
+        if self.db_path == ":memory:":
+            duckdb = self._lazy_module()
+            self._mem_conn = duckdb.connect(":memory:")
         self._init_db()
+
+    @contextlib.contextmanager
+    def _get_connection(self):
+        if self._mem_conn is not None:
+            yield self._mem_conn
+        else:
+            duckdb = self._lazy_module()
+            with duckdb.connect(self.db_path) as conn:
+                yield conn
 
     def _lazy_module(self):
         try:
@@ -256,15 +312,18 @@ class DuckDBCachedPriceFetcher(PriceFetcher):
         return duckdb
 
     def _init_db(self):
-        duckdb = self._lazy_module()
-        with duckdb.connect(self.db_path) as conn:
+        with self._get_connection() as conn:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS cache_metadata (
                     cache_key VARCHAR PRIMARY KEY,
                     ticker VARCHAR,
-                    fetch_time TIMESTAMP
+                    fetch_time TIMESTAMP,
+                    stored_columns VARCHAR
                 )
             """)
+            conn.execute(
+                "ALTER TABLE cache_metadata ADD COLUMN IF NOT EXISTS stored_columns VARCHAR"
+            )
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS cached_prices (
                     cache_key VARCHAR,
@@ -306,19 +365,25 @@ class DuckDBCachedPriceFetcher(PriceFetcher):
         start: str | None = None,
         end: str | None = None,
     ) -> pd.DataFrame:
-        duckdb = self._lazy_module()
         cache_key = self._generate_key(ticker, period, interval, start, end)
 
-        with duckdb.connect(self.db_path) as conn:
+        with self._get_connection() as conn:
             # Check if cache is valid (< 24 hours old)
             query = """
-                SELECT fetch_time FROM cache_metadata
+                SELECT fetch_time, stored_columns FROM cache_metadata
                 WHERE cache_key = ? AND fetch_time >= CURRENT_TIMESTAMP - INTERVAL '24' HOUR
             """
             result = conn.execute(query, [cache_key]).fetchone()
 
             if result:
                 logger.info("Cache hit for %s", ticker)
+                stored_meta = None
+                if len(result) > 1 and result[1]:
+                    try:
+                        stored_meta = json.loads(result[1])
+                    except Exception:
+                        pass
+
                 df = conn.execute(
                     """
                     SELECT date_val AS "Date", open_val AS "Open", high_val AS "High",
@@ -333,12 +398,22 @@ class DuckDBCachedPriceFetcher(PriceFetcher):
 
                 if not df.empty:
                     df.set_index("Date", inplace=True)
+                    if stored_meta and "index_name" in stored_meta:
+                        df.index.name = stored_meta["index_name"]
                     idx = df.index
                     if isinstance(idx, pd.DatetimeIndex):
                         if idx.tz is None:
                             df.index = idx.tz_localize("UTC")
                         else:
                             df.index = idx.tz_convert("UTC")
+                    if stored_meta and "columns" in stored_meta:
+                        cols_to_keep = [
+                            c for c in stored_meta["columns"] if c in df.columns
+                        ]
+                        if cols_to_keep:
+                            df = df[cols_to_keep]
+                    else:
+                        df = df.dropna(axis=1, how="all")
                     return df
 
             logger.info("Cache miss or expired for %s", ticker)
@@ -362,22 +437,34 @@ class DuckDBCachedPriceFetcher(PriceFetcher):
             conn.execute("DELETE FROM cache_metadata WHERE cache_key = ?", [cache_key])
             conn.execute("DELETE FROM cached_prices WHERE cache_key = ?", [cache_key])
 
+            stored_meta = json.dumps(
+                {
+                    "columns": list(df.columns),
+                    "index_name": df.index.name,
+                }
+            )
             conn.execute(
                 """
-                INSERT INTO cache_metadata (cache_key, ticker, fetch_time)
-                VALUES (?, ?, CURRENT_TIMESTAMP)
+                INSERT INTO cache_metadata (cache_key, ticker, fetch_time, stored_columns)
+                VALUES (?, ?, CURRENT_TIMESTAMP, ?)
             """,
-                [cache_key, ticker],
+                [cache_key, ticker, stored_meta],
             )
 
             df_to_store = df.copy()
-            index_name = df_to_store.index.name or "Date"
+            orig_index_name = df_to_store.index.name
             df_to_store = df_to_store.reset_index()
 
-            # Rename columns to match db schema to avoid case sensitivity/spaces issues
-            # Missing columns will be NaN which DuckDB maps to NULL
-            expected_cols = {
-                index_name: "date_val",
+            # Handle reset_index naming:
+            # When index has no name, reset_index produces column named "index".
+            if orig_index_name is None and "index" in df_to_store.columns:
+                df_to_store = df_to_store.rename(columns={"index": "date_val"})
+            elif orig_index_name is not None and orig_index_name in df_to_store.columns:
+                df_to_store = df_to_store.rename(columns={orig_index_name: "date_val"})
+            elif "Date" in df_to_store.columns:
+                df_to_store = df_to_store.rename(columns={"Date": "date_val"})
+
+            col_map = {
                 "Open": "open_val",
                 "High": "high_val",
                 "Low": "low_val",
@@ -386,12 +473,11 @@ class DuckDBCachedPriceFetcher(PriceFetcher):
                 "Dividends": "dividends_val",
                 "Stock Splits": "stock_splits_val",
             }
-            df_to_store = df_to_store.rename(columns=expected_cols)
+            df_to_store = df_to_store.rename(columns=col_map)
             df_to_store["cache_key"] = cache_key
 
-            # Ensure all schema columns exist
+            # Fill missing schema columns with None (DuckDB NULL), NEVER 0.0
             for col in [
-                "date_val",
                 "open_val",
                 "high_val",
                 "low_val",
@@ -401,7 +487,7 @@ class DuckDBCachedPriceFetcher(PriceFetcher):
                 "stock_splits_val",
             ]:
                 if col not in df_to_store.columns:
-                    df_to_store[col] = 0.0
+                    df_to_store[col] = None
 
             conn.register("temp_df", df_to_store)
             conn.execute("""

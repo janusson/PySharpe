@@ -436,9 +436,9 @@ def test_optimisation_constraints(tmp_path):
 
     rng = np.random.default_rng(42)
     returns = pd.DataFrame(index=dates)
-    returns["A"] = rng.normal(0.001, 0.02, 300)
-    returns["B"] = rng.normal(0.0005, 0.005, 300)
-    returns["C"] = rng.normal(0.0002, 0.01, 300)
+    returns["A"] = rng.normal(0.001, 0.01, 300) + 0.0005
+    returns["B"] = rng.normal(0.0008, 0.005, 300)
+    returns["C"] = rng.normal(0.0008, 0.008, 300)
 
     prices = (1 + returns).cumprod() * 100
     prices.index.name = "Date"

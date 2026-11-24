@@ -12,6 +12,8 @@ import numpy as np
 import pandas as pd
 from pypfopt.expected_returns import mean_historical_return
 
+from .estimators import compute_linear_shrinkage
+
 logger = logging.getLogger(__name__)
 
 
@@ -81,14 +83,10 @@ def shrinkage_expected_return(
     # (e.g. VFV+VDY+VIU all tracking broad equity markets), causing
     # LinAlgError and a fallback to identical expected returns — which in
     # turn forces equal-weight allocations from the optimizer.
-    try:
-        from sklearn.covariance import LedoitWolf
-
-        lw = LedoitWolf()
-        lw.fit(returns.values)
-        cov = lw.covariance_ * frequency
-    except ImportError:
-        cov = returns.cov().to_numpy(dtype=float) * frequency
+    cov = (
+        compute_linear_shrinkage(returns, target="spherical").to_numpy(dtype=float)
+        * frequency
+    )
 
     # Grand mean (equal-weighted portfolio)
     mu_grand = float(mu_sample.mean())
@@ -115,7 +113,10 @@ def shrinkage_expected_return(
     if delta_sq <= 0 or not np.isfinite(delta_sq):
         phi = 1.0
     else:
-        phi = (n_assets + 2) / ((n_assets + 2) + n_periods * delta_sq)
+        # Scale quadratic form by time horizon in years (tau = n_periods / frequency)
+        # to ensure dimensionlessness and frequency invariance (Jorion 1986).
+        tau = n_periods / frequency
+        phi = (n_assets + 2) / ((n_assets + 2) + tau * delta_sq)
         phi = max(shrinkage_floor, min(1.0, phi))
 
     # Shrink toward grand mean

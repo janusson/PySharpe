@@ -8,14 +8,16 @@ with on-the-fly opportunity-score recalculation.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 import pandas as pd
 
 from pysharpe.config import AccountType, TaxProfile
+from pysharpe.exceptions import DataValidationError
 from pysharpe.optimization.tax_location import (
     AssetLocationEngine,
     AssetTaxCharacteristics,
@@ -165,9 +167,48 @@ def _is_tax_location_differentiable(
 # ---------------------------------------------------------------------------
 
 
+def _extract_target_weights(
+    target_weights: object,
+) -> tuple[dict[str, float], dict[tuple[str, str], float] | None]:
+    """Extract asset weights and optional account weights from various target weight inputs."""
+    account_weights: dict[tuple[str, str], float] | None = None
+
+    if hasattr(target_weights, "weights"):
+        # OptimisationResult or OptimizationResult
+        weights_map = getattr(target_weights, "weights", None)
+        acct_w = getattr(target_weights, "account_weights", None)
+        if acct_w is not None:
+            if isinstance(acct_w, dict):
+                account_weights = dict(acct_w)
+            elif isinstance(acct_w, pd.DataFrame):
+                stacked: dict[Any, Any] = acct_w.stack().to_dict()
+                account_weights = {}
+                for k, val in stacked.items():
+                    if isinstance(k, tuple) and len(k) == 2:
+                        account_weights[(str(k[0]), str(k[1]))] = float(val)
+    else:
+        weights_map = target_weights
+
+    allocs = getattr(weights_map, "allocations", None)
+    if isinstance(allocs, Mapping):
+        asset_weights = {str(k): float(v) for k, v in allocs.items()}
+    elif isinstance(weights_map, pd.Series):
+        asset_weights = {str(k): float(v) for k, v in weights_map.items()}
+    elif isinstance(weights_map, Mapping):
+        asset_weights = {str(k): float(v) for k, v in weights_map.items()}
+    else:
+        raise DataValidationError(
+            f"Unsupported target_weights type: {type(target_weights).__name__}"
+        )
+
+    return asset_weights, account_weights
+
+
 def score_opportunities(
-    df: pd.DataFrame,
+    df: pd.DataFrame | pd.Series | Mapping[str, float] | object,
     config: AllocationConfig | None = None,
+    *,
+    target_weights: object | None = None,
 ) -> pd.DataFrame:
     """Evaluate and rank investment opportunities with tax-efficiency scoring.
 
@@ -176,24 +217,107 @@ def score_opportunities(
     fundamentals), and **tax efficiency** (via
     :class:`AssetLocationEngine.compute_tax_efficiency_score`).
 
-    Required columns: ``'ticker'``, ``'current_value'``, ``'target_weight'``.
-    Optional: ``'target_account'`` (for tax scoring), ``'pe_ratio'``,
-    ``'pb_ratio'``, ``'div_yield'``, ``'momentum_6m'``.
+    Supports passing target weights directly in-memory via ``target_weights``
+    (as an :class:`OptimisationResult`, :class:`PortfolioWeights`, ``pd.Series``,
+    or ``Mapping[str, float]``), eliminating the need to round-trip weights
+    through temporary disk files.
 
     Parameters
     ----------
-    df : pd.DataFrame
+    df : pd.DataFrame, pd.Series, or Mapping
+        Input portfolio state. If a DataFrame, requires columns ``'ticker'`` and
+        ``'current_value'`` (and optionally ``'target_weight'`` if ``target_weights``
+        is omitted). If a Series or Mapping without ``target_weights``, treated
+        as target weights with $0 current values.
     config : AllocationConfig or None
+    target_weights : OptimisationResult, PortfolioWeights, pd.Series, dict, or None
+        Optional explicit target weights.
 
     Returns
     -------
     pd.DataFrame
         Sorted by ``'opportunity_score'`` descending.
     """
+    if (
+        config is not None
+        and not isinstance(config, AllocationConfig)
+        and not hasattr(config, "weight_underweight")
+    ):
+        # Positional pass of target_weights as second argument
+        if target_weights is None:
+            target_weights = config
+            config = AllocationConfig()
+
     if config is None:
         config = AllocationConfig()
 
-    df = df.copy()
+    # Normalize df and target_weights into a working DataFrame
+    if isinstance(df, pd.DataFrame):
+        df_work = df.copy()
+    elif hasattr(df, "weights") or hasattr(df, "allocations"):
+        # df is an OptimisationResult or PortfolioWeights passed as first argument
+        target_weights = df
+        asset_weights, account_weights = _extract_target_weights(target_weights)
+        if account_weights is not None:
+            records = [
+                {
+                    "ticker": t,
+                    "target_account": a,
+                    "target_weight": w,
+                    "current_value": 0.0,
+                }
+                for (t, a), w in account_weights.items()
+            ]
+        else:
+            records = [
+                {"ticker": t, "target_weight": w, "current_value": 0.0}
+                for t, w in asset_weights.items()
+            ]
+        df_work = pd.DataFrame(records)
+    elif isinstance(df, (pd.Series, Mapping)):
+        items = df.items() if isinstance(df, Mapping) else df.to_dict().items()
+        if target_weights is not None:
+            # df represents current values
+            records = [{"ticker": str(k), "current_value": float(v)} for k, v in items]
+        else:
+            # df represents target weights with zero current values
+            records = [
+                {"ticker": str(k), "target_weight": float(v), "current_value": 0.0}
+                for k, v in items
+            ]
+        df_work = pd.DataFrame(records)
+    else:
+        raise DataValidationError(
+            f"Unsupported portfolio input type: {type(df).__name__}"
+        )
+
+    if target_weights is not None:
+        asset_weights, account_weights = _extract_target_weights(target_weights)
+        if account_weights is not None and "target_account" in df_work.columns:
+
+            def _lookup_w(row: pd.Series) -> float:
+                t = str(row.get("ticker", ""))
+                a = row.get("target_account")
+                if a is not None and not (isinstance(a, float) and np.isnan(a)):
+                    a_str = str(a).strip()
+                    if (t, a_str) in account_weights:
+                        return account_weights[(t, a_str)]
+                    if (t, a_str.upper()) in account_weights:
+                        return account_weights[(t, a_str.upper())]
+                return asset_weights.get(t, 0.0)
+
+            df_work["target_weight"] = df_work.apply(_lookup_w, axis=1)
+        else:
+            df_work["target_weight"] = df_work["ticker"].map(asset_weights).fillna(0.0)
+
+    if "current_value" not in df_work.columns:
+        df_work["current_value"] = 0.0
+    if "target_weight" not in df_work.columns:
+        raise DataValidationError(
+            "Portfolio DataFrame must contain 'target_weight' column or 'target_weights' must be provided."
+        )
+
+    df = df_work
     engine = AssetLocationEngine(config.tax_profile)
 
     # 1) Portfolio weights / underweights
@@ -288,9 +412,11 @@ def score_opportunities(
 
 
 def allocate_contribution(
-    scored_df: pd.DataFrame,
+    scored_df: pd.DataFrame | pd.Series | Mapping[str, float] | object,
     contribution_dollars: float,
     config: AllocationConfig | None = None,
+    *,
+    target_weights: object | None = None,
 ) -> pd.DataFrame:
     """Distribute cash to the highest-ranked (asset, account) opportunities,
     deducting from each account's contribution room.  When a tax-advantaged
@@ -298,13 +424,19 @@ def allocate_contribution(
     ``NON_REG`` with an on-the-fly opportunity-score recalculation that
     reflects the lost tax efficiency.
 
+    Supports direct in-memory passing of target weights via ``target_weights``
+    or passing an unscored portfolio/weights object as ``scored_df``,
+    eliminating intermediate file writes.
+
     Parameters
     ----------
-    scored_df : pd.DataFrame
-        Output from :func:`score_opportunities`.
+    scored_df : pd.DataFrame, pd.Series, Mapping, or OptimisationResult
+        Output from :func:`score_opportunities`, or raw portfolio state/target weights.
     contribution_dollars : float
         Cash to deploy.  Must be > 0.
     config : AllocationConfig or None
+    target_weights : OptimisationResult, PortfolioWeights, pd.Series, dict, or None
+        Optional explicit target weights.
 
     Returns
     -------
@@ -313,12 +445,31 @@ def allocate_contribution(
         ``spillover_allocation``, ``spillover_account``, and
         ``recalculated_score`` (when applicable).
     """
+    if (
+        config is not None
+        and not isinstance(config, AllocationConfig)
+        and not hasattr(config, "weight_underweight")
+    ):
+        if target_weights is None:
+            target_weights = config
+            config = AllocationConfig()
+
     if config is None:
         config = AllocationConfig()
     if contribution_dollars <= 0:
         raise ValueError("contribution_dollars must be positive.")
 
-    df = scored_df.copy()
+    if (
+        not isinstance(scored_df, pd.DataFrame)
+        or target_weights is not None
+        or "underweight" not in scored_df.columns
+    ):
+        df = score_opportunities(
+            scored_df, config=config, target_weights=target_weights
+        )
+    else:
+        df = scored_df.copy()
+
     engine = AssetLocationEngine(config.tax_profile)
 
     # --- Need-based raw allocation ---
@@ -361,9 +512,7 @@ def allocate_contribution(
     df["allocation_rank"] = df["recommended_allocation"].rank(
         ascending=False, method="min"
     )
-    return df.sort_values("recommended_allocation", ascending=False).reset_index(
-        drop=True
-    )
+    return df.sort_values("recommended_allocation", ascending=False)
 
 
 # ---------------------------------------------------------------------------
@@ -518,9 +667,6 @@ def _allocate_with_dynamic_reroute(
                 raw,
                 AccountType.NON_REG.value,
             )
-
-    # --- Apply minimum allocation ---
-    _apply_min_allocation(df, contribution_dollars, config)
 
 
 def _append_overflow_row(

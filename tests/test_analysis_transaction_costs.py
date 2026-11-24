@@ -203,6 +203,66 @@ def test_carried_transition_conserves_value_with_executed_costs():
         )
 
 
+def test_in_run_rebalance_conserves_value_with_exact_executed_costs():
+    """Verify that mid-simulation rebalancing at t >= 1 strictly conserves cash:
+    post-rebalance portfolio equity plus actual transaction costs equals pre-rebalance equity.
+    """
+    rng = np.random.default_rng(20261124)
+    assets = ["VFV", "VDY", "QQC"]
+    dates = pd.date_range("2024-01-01", periods=5, freq="D")
+    fee_per_trade = 4.95
+    slippage_pct = 0.002
+    spread_pct = 0.003
+    variable_rate = slippage_pct + 0.5 * spread_pct
+
+    for _ in range(20):
+        # Generate random price paths
+        raw_prices = 100.0 * np.cumprod(
+            1.0 + rng.normal(0.01, 0.05, size=(len(dates), len(assets))), axis=0
+        )
+        prices_df = pd.DataFrame(raw_prices, index=dates, columns=assets)
+        targets = rng.dirichlet(np.array([2.0, 1.0, 1.0]))
+        target_dict = dict(zip(assets, targets))
+
+        backtester = HistoricalBacktester(
+            prices=prices_df,
+            target_weights=target_dict,
+            initial_capital=50_000.0,
+            fee_per_trade=fee_per_trade,
+            slippage_pct=slippage_pct,
+            spread_pct=spread_pct,
+            rebalance_freq="D",  # Rebalance every day
+        )
+        result = backtester.run()
+
+        # Re-simulate day by day to check conservation on each rebalance step
+        price_matrix = prices_df[result.historical_weights.columns].values
+        # Day 1..N
+        for t in range(1, len(dates)):
+            # Holdings entering day t are the shares from day t-1
+            shares_prev = (
+                result.portfolio_value.iloc[t - 1]
+                * result.historical_weights.iloc[t - 1].values
+            ) / price_matrix[t - 1]
+            asset_values_before = shares_prev * price_matrix[t]
+            pre_rebalance_equity = float(asset_values_before.sum())
+
+            post_rebalance_equity = result.portfolio_value.iloc[t]
+            post_positions = (
+                post_rebalance_equity * result.historical_weights.iloc[t].values
+            )
+            executed_dollars = np.abs(post_positions - asset_values_before)
+            paid_costs = variable_rate * float(
+                executed_dollars.sum()
+            ) + fee_per_trade * int(np.count_nonzero(executed_dollars > 1e-4))
+
+            assert post_rebalance_equity + paid_costs == pytest.approx(
+                pre_rebalance_equity, rel=1e-9, abs=1e-6
+            ), (
+                f"Cash conservation violated on day {t}: {post_rebalance_equity} + {paid_costs} != {pre_rebalance_equity}"
+            )
+
+
 def test_rebalance_fees(prices):
     targets = {"A": 0.5, "B": 0.5}
     initial_capital = 1000.0

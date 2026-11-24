@@ -518,6 +518,47 @@ class TestAllocatorOverflow:
         )
         assert len(result) > 0
 
+    def test_registered_account_room_strictly_enforced_no_overcontribution(
+        self,
+        asset_chars: dict[str, AssetTaxCharacteristics],
+        tax_profile: TaxProfile,
+    ) -> None:
+        """Total allocation to registered accounts must NEVER exceed available room."""
+        df = _make_scored_df(tax_chars=asset_chars, tax_profile=tax_profile)
+        tfsa_room = 500.0
+        rrsp_room = 300.0
+        contribution = 5000.0
+
+        alloc_config = AllocationConfig(
+            available_contribution_room={
+                AccountType.TFSA: tfsa_room,
+                AccountType.RRSP: rrsp_room,
+            },
+            tax_profile=tax_profile,
+            asset_characteristics=asset_chars,
+            min_allocation_dollars=1.0,
+        )
+
+        result = allocate_contribution(
+            df, contribution_dollars=contribution, config=alloc_config
+        )
+
+        tfsa_alloc = result.loc[
+            result["target_account"] == AccountType.TFSA.value, "recommended_allocation"
+        ].sum()
+        rrsp_alloc = result.loc[
+            result["target_account"] == AccountType.RRSP.value, "recommended_allocation"
+        ].sum()
+        total_alloc = result["recommended_allocation"].sum()
+
+        assert tfsa_alloc <= tfsa_room + 1e-6, (
+            f"TFSA allocated ${tfsa_alloc:.2f} exceeding room ${tfsa_room:.2f}"
+        )
+        assert rrsp_alloc <= rrsp_room + 1e-6, (
+            f"RRSP allocated ${rrsp_alloc:.2f} exceeding room ${rrsp_room:.2f}"
+        )
+        assert total_alloc == pytest.approx(contribution)
+
 
 # ---------------------------------------------------------------------------
 # Allocator scoring tests

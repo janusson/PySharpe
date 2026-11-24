@@ -511,6 +511,7 @@ def run_full_analysis(
         custom_weights: User weights for the observed assets.
         return_basis: Basis of those price-derived returns; ``None`` is unknown
             and cannot authorize a nonzero MER deduction.
+        asset_characteristics: Optional per-ticker tax characteristics.
 
     Returns a dict suitable for assignment to ``st.session_state``::
 

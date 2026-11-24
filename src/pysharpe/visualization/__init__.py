@@ -1,5 +1,6 @@
 """Visualisation helpers for PySharpe."""
 
+from .allocation import plot_allocation
 from .correlation import plot_correlation_heatmap
 from .dca import DCAProjection, plot_dca_projection, simulate_dca
 from .equity_curve import (
@@ -19,6 +20,7 @@ __all__ = [
     "plot_holdings_history",
     "plot_correlation_heatmap",
     "generate_efficient_frontier",
+    "plot_allocation",
     "plot_portfolio_comparison",
     "require_matplotlib",
 ]

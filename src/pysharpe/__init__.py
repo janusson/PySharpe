@@ -14,21 +14,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 from .config import (  # noqa: F401 — used via _CONFIG_EXPORTS
-    AssetTaxProfile,
     PySharpeSettings,
-    TaxProfile,
     build_settings,
-    calculate_withholding_tax_rate,
     get_settings,
 )
 
 _CONFIG_EXPORTS: tuple[str, ...] = (
-    "AccountType",
-    "AssetTaxProfile",
     "PySharpeSettings",
-    "TaxProfile",
     "build_settings",
-    "calculate_withholding_tax_rate",
     "get_settings",
 )
 
@@ -51,6 +44,8 @@ _METRIC_EXPORTS: dict[str, tuple[str, str]] = {
     "calmar_ratio": ("pysharpe.metrics", "calmar_ratio"),
     "tracking_error": ("pysharpe.metrics", "tracking_error"),
     "max_drawdown_duration": ("pysharpe.metrics", "max_drawdown_duration"),
+    "cagr": ("pysharpe.metrics", "cagr"),
+    "maximum_drawdown": ("pysharpe.metrics", "maximum_drawdown"),
     "compute_realized_volatility": ("pysharpe.metrics", "compute_realized_volatility"),
 }
 
@@ -120,12 +115,14 @@ _EXPORT_MAP: dict[str, tuple[str, str]] = {
         "pysharpe.portfolio_optimization",
         "optimise_all_portfolios",
     ),
+    "PortfolioOptimizer": ("pysharpe.optimization", "PortfolioOptimizer"),
     "PortfolioWeights": ("pysharpe.optimization", "PortfolioWeights"),
     "OptimisationPerformance": (
         "pysharpe.optimization",
         "OptimisationPerformance",
     ),
     "OptimisationResult": ("pysharpe.optimization", "OptimisationResult"),
+    "OptimizationResult": ("pysharpe.optimization", "OptimizationResult"),
     # Black-Litterman
     "blend_views": ("pysharpe.optimization.black_litterman", "blend_views"),
     "build_views_uncertainty": (
@@ -136,7 +133,20 @@ _EXPORT_MAP: dict[str, tuple[str, str]] = {
         "pysharpe.optimization.black_litterman",
         "compute_implied_returns",
     ),
+    # Convex Sharpe optimizer
+    "ConvexOptimizationResult": (
+        "pysharpe.optimization.convex_optimizer",
+        "ConvexOptimizationResult",
+    ),
+    "solve_convex_sharpe": (
+        "pysharpe.optimization.convex_optimizer",
+        "solve_convex_sharpe",
+    ),
     # Covariance shrinkage estimators
+    "compute_covariance": (
+        "pysharpe.optimization.estimators",
+        "compute_covariance",
+    ),
     "compute_linear_shrinkage": (
         "pysharpe.optimization.estimators",
         "compute_linear_shrinkage",
@@ -314,6 +324,10 @@ _EXPORT_MAP: dict[str, tuple[str, str]] = {
     # Visualisation helpers
     "DCAProjection": ("pysharpe.visualization", "DCAProjection"),
     "simulate_dca": ("pysharpe.visualization", "simulate_dca"),
+    "plot_allocation": (
+        "pysharpe.visualization",
+        "plot_allocation",
+    ),
     "plot_dca_projection": (
         "pysharpe.visualization",
         "plot_dca_projection",
@@ -408,11 +422,15 @@ _EXPORT_MAP.update(_METRIC_EXPORTS)
 # The installed distribution metadata is the only version declaration.
 __version__: str = _distribution_version("pysharpe")
 
-__all__: tuple[str, ...] = (
-    "__version__",
-    *_CONFIG_EXPORTS,
-    *_DIRECTORY_EXPORTS,
-    *_EXPORT_MAP,
+__all__: tuple[str, ...] = tuple(
+    dict.fromkeys(
+        (
+            "__version__",
+            *_CONFIG_EXPORTS,
+            *_DIRECTORY_EXPORTS,
+            *_EXPORT_MAP,
+        )
+    )
 )  # type: ignore[reportUnknownVariableType]
 
 
@@ -554,11 +572,13 @@ if TYPE_CHECKING:  # pragma: no cover - import for static analysis only
     from pysharpe.metrics import (  # noqa: F401
         annualize_return,
         annualize_volatility,
+        cagr,
         calmar_ratio,
         compute_realized_volatility,
         compute_returns,
         expected_return,
         max_drawdown_duration,
+        maximum_drawdown,
         sharpe_ratio,
         sortino_ratio,
         tracking_error,
@@ -566,6 +586,8 @@ if TYPE_CHECKING:  # pragma: no cover - import for static analysis only
     from pysharpe.optimization import (  # noqa: F401
         OptimisationPerformance,
         OptimisationResult,
+        OptimizationResult,
+        PortfolioOptimizer,
         PortfolioWeights,
     )
     from pysharpe.optimization.black_litterman import (  # noqa: F401
@@ -573,7 +595,12 @@ if TYPE_CHECKING:  # pragma: no cover - import for static analysis only
         build_views_uncertainty,
         compute_implied_returns,
     )
+    from pysharpe.optimization.convex_optimizer import (  # noqa: F401
+        ConvexOptimizationResult,
+        solve_convex_sharpe,
+    )
     from pysharpe.optimization.estimators import (  # noqa: F401
+        compute_covariance,
         compute_linear_shrinkage,
         compute_nonlinear_shrinkage,
         ensure_strictly_psd,
@@ -634,6 +661,7 @@ if TYPE_CHECKING:  # pragma: no cover - import for static analysis only
     )
     from pysharpe.visualization import (  # noqa: F401
         DCAProjection,
+        plot_allocation,
         plot_comparative_returns,
         plot_dca_projection,
         plot_equity_curves,

@@ -329,6 +329,10 @@ def _resolve_target_weights(
             raise DataIngestionError(f"Weights file not found: {resolved}")
         return _parse_target_weights_csv(resolved, portfolio_name=portfolio_name)
 
+    weights_attr = getattr(target_weights, "weights", None)
+    if isinstance(weights_attr, Mapping):
+        target_weights = weights_attr
+
     rows: list[dict[str, object]] = []
     for raw_ticker, raw_weight in target_weights.items():
         clean = str(raw_ticker).strip()

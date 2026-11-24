@@ -311,31 +311,32 @@ def compute_nonlinear_shrinkage(
 # ---------------------------------------------------------------------------
 
 
-def compute_linear_shrinkage(returns: pd.DataFrame) -> pd.DataFrame:
+def compute_linear_shrinkage(
+    returns: pd.DataFrame,
+    *,
+    target: str = "constant_correlation",
+) -> pd.DataFrame:
     """Ledoit–Wolf (2004) linear covariance shrinkage.
 
-    Shrinks the sample covariance toward the constant-correlation target
-    with the analytically optimal shrinkage intensity δ* ∈ [0, 1]:
-
-        Σ_LW = δ* · F + (1 − δ*) · S
-
-    where *F* preserves the sample variances and assigns every asset pair
-    the average pairwise correlation.  Implemented directly from the paper
-    (π̂, ρ̂, γ̂ estimators) so degenerate inputs — zero-variance assets,
-    T < N rank deficiency — are handled explicitly rather than delegated to
-    a third-party library.
+    Shrinks the sample covariance toward either a constant-correlation target
+    (preserving diagonal sample variances) or a spherical target (shrinking
+    toward the trace mean times identity).
 
     Args:
         returns: Asset returns (T × N).  Rows with missing values are
             dropped (listwise) before estimation.
+        target: Shrinkage target structure:
+            - 'constant_correlation' (default): Preserves asset variances and
+              shrinks pairwise correlations toward the mean correlation.
+            - 'spherical' or 'diagonal': Shrinks toward (tr(S)/N)*I.
 
     Returns:
         Symmetric, **strictly positive-definite** shrunk covariance matrix
-        with ticker labels.  The diagonal exactly preserves the sample
-        variances.
+        with ticker labels.
 
     Raises:
         TypeError: If *returns* is not a pandas DataFrame.
+        ValueError: If *target* is unsupported.
         DataValidationError: If the data fails structural validation (see
             :func:`prepare_returns`) or the hardened matrix cannot be made
             strictly positive definite.
@@ -344,15 +345,114 @@ def compute_linear_shrinkage(returns: pd.DataFrame) -> pd.DataFrame:
     tickers = cleaned.columns.tolist()
     X = cleaned.values.astype(np.float64)
 
-    Sigma_lw = _ledoit_wolf_constant_correlation(X)
+    if target in ("spherical", "diagonal", "identity"):
+        Sigma_lw = _ledoit_wolf_spherical(X)
+    elif target == "constant_correlation":
+        Sigma_lw = _ledoit_wolf_constant_correlation(X)
+    else:
+        raise ValueError(
+            f"Unknown shrinkage target '{target}'. Supported: 'constant_correlation', 'spherical'"
+        )
+
     Sigma_lw = ensure_strictly_psd(Sigma_lw)
 
     return pd.DataFrame(Sigma_lw, index=tickers, columns=tickers)
 
 
+def compute_covariance(
+    data: pd.DataFrame,
+    *,
+    is_returns: bool = True,
+    method: str = "linear_shrinkage",
+    target: str = "constant_correlation",
+    frequency: int = 252,
+    annualize: bool = False,
+    strictly_psd: bool = True,
+) -> pd.DataFrame:
+    """Compute a hardened covariance matrix from price or return series.
+
+    Consolidates linear shrinkage, nonlinear shrinkage, and sample covariance
+    under a unified interface with explicit distinction between prices and returns,
+    daily vs. annualized frequency, and strict positive-definiteness.
+
+    Args:
+        data: Historical returns (if is_returns=True) or prices (if is_returns=False).
+        is_returns: If False, prices are converted to returns via pct_change().dropna().
+        method: Estimation method: 'linear_shrinkage', 'nonlinear_shrinkage', or 'sample'.
+        target: Target for linear shrinkage: 'constant_correlation' or 'spherical'.
+        frequency: Number of periods per year (default 252 for daily trading days).
+        annualize: If True, scales covariance by frequency.
+        strictly_psd: If True, guarantees strict positive-definiteness via eigen-clipping.
+
+    Returns:
+        pd.DataFrame: (N, N) covariance matrix with ticker labels.
+    """
+    if not is_returns:
+        returns = data.pct_change(fill_method=None).dropna()
+    else:
+        returns = data
+
+    cleaned = prepare_returns(returns)
+
+    if method == "linear_shrinkage":
+        cov = compute_linear_shrinkage(cleaned, target=target)
+    elif method == "nonlinear_shrinkage":
+        cov = compute_nonlinear_shrinkage(cleaned)
+    elif method == "sample":
+        cov_raw = cleaned.cov()
+        if strictly_psd:
+            cov_vals = ensure_strictly_psd(cov_raw.values)
+            cov = pd.DataFrame(cov_vals, index=cleaned.columns, columns=cleaned.columns)
+        else:
+            cov = cov_raw
+    else:
+        raise ValueError(
+            f"Unknown covariance method '{method}'. Supported: 'linear_shrinkage', 'nonlinear_shrinkage', 'sample'"
+        )
+
+    if annualize:
+        cov = cov * frequency
+
+    return cov
+
+
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+def _ledoit_wolf_spherical(X: np.ndarray) -> np.ndarray:
+    """Analytical Ledoit–Wolf (2004) shrinkage toward the spherical (identity) target.
+
+    Target F = (tr(S) / N) * I.
+    Matches scikit-learn's LedoitWolf estimator in pure vectorized NumPy.
+
+    Args:
+        X: Returns array (T, N). Centering happens internally.
+
+    Returns:
+        Shrunk covariance Σ_LW = δ*·F + (1−δ*)·S.
+    """
+    T, N = X.shape
+    mean = np.mean(X, axis=0, keepdims=True)
+    Xc = X - mean
+    S = (Xc.T @ Xc) / T
+
+    m = float(np.trace(S) / N)
+    d_sq = float(np.sum((S - m * np.eye(N)) ** 2))
+
+    if d_sq <= 0.0 or not np.isfinite(d_sq):
+        return S
+
+    x_sq = np.sum(Xc**2, axis=1)  # (T,)
+    term1 = float(np.sum(x_sq**2))
+    term2 = 2.0 * float(np.sum(np.sum(Xc @ S * Xc, axis=1)))
+    term3 = float(T * np.sum(S**2))
+    b_bar_sq = (term1 - term2 + term3) / (T**2)
+
+    b_sq = min(b_bar_sq, d_sq)
+    shrinkage = 0.0 if d_sq == 0.0 else max(0.0, min(1.0, b_sq / d_sq))
+    return shrinkage * m * np.eye(N) + (1.0 - shrinkage) * S
 
 
 def _ledoit_wolf_constant_correlation(X: np.ndarray) -> np.ndarray:
@@ -504,7 +604,7 @@ def _shrink_eigenvalues_nonlinear(
         mask = np.abs(diff) > 1e-16  # exclude the i-th term
         if np.any(mask):
             with np.errstate(divide="ignore"):
-                h_i = np.mean(1.0 / diff[mask])
+                h_i = float(np.sum(1.0 / diff[mask]) / N)
         else:
             h_i = 0.0
 

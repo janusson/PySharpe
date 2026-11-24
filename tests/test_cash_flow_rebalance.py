@@ -469,7 +469,7 @@ class TestIntegrationWithGuardrail:
             {
                 "ticker": ["VFV", "VDY"],
                 "account": ["NON_REG", "TFSA"],
-                "current_value": [55_000.0, 45_000.0],  # VFV at 55% (overweight)
+                "current_value": [70_000.0, 30_000.0],  # VFV starts at 70%
             }
         )
         result = allocate_contribution_cash_flow(
@@ -479,9 +479,31 @@ class TestIntegrationWithGuardrail:
             account_types={"VFV": "NON_REG", "VDY": "TFSA"},
             opportunity_scores={"VFV": 0.5, "VDY": 0.5},
         )
-        # VFV at 55% = +500 bps → should trigger sell.
+        # Total NAV is $110,000. All $10,000 buys VDY -> VDY becomes $40,000 (36.4%).
+        # VFV remains $70,000 -> 70,000 / 110,000 = 63.64% (+1364 bps > 200 bps) → triggers sell.
         assert result.taxable_sell_triggered
         assert len(result.sell_orders) > 0
+
+    def test_no_false_taxable_sell_when_cash_restores_balance(self) -> None:
+        """Cash contribution restores balance: post-buy weight is 50%, no spurious sell."""
+        balances = pd.DataFrame(
+            {
+                "ticker": ["VFV", "VDY"],
+                "account": ["NON_REG", "TFSA"],
+                "current_value": [55_000.0, 45_000.0],  # VFV starts at 55%
+            }
+        )
+        result = allocate_contribution_cash_flow(
+            cash_amount=10_000.0,
+            current_balances=balances,
+            target_weights={"VFV": 0.50, "VDY": 0.50},
+            account_types={"VFV": "NON_REG", "VDY": "TFSA"},
+            opportunity_scores={"VFV": 0.5, "VDY": 0.5},
+        )
+        # Total NAV is $110,000. All $10,000 buys VDY -> VDY becomes $55,000 (50%).
+        # VFV remains $55,000 -> 55,000 / 110,000 = 50.00% (0 bps drift).
+        assert not result.taxable_sell_triggered
+        assert len(result.sell_orders) == 0
 
     def test_no_sell_when_below_threshold(self) -> None:
         """At exactly 200 bps, no taxable sell is triggered."""
@@ -589,9 +611,11 @@ class TestMultiAccountAndDuplicateRowsRegressions:
             opportunity_scores={"VFV": 0.20, "VDY": 0.80},
             config=cfg,
         )
-        # VFV excess sell on $60k NON_REG with 9% excess is $9,000 (not $4,500).
+        # VFV has $60k across duplicate NON_REG lots in a $102,000 post-buy portfolio (58.8235%).
+        # Target ceiling is 51% ($52,020). Excess sell amount is $60,000 - $52,020 = $7,980.00.
+        # (Confirms duplicate lots are aggregated to $60k and post-buy denominator is $102k).
         assert len(res.sell_orders) == 1
-        assert res.sell_orders.iloc[0]["sell_amount"] == pytest.approx(9_000.0)
+        assert res.sell_orders.iloc[0]["sell_amount"] == pytest.approx(7_980.0)
         # All $2,000 fresh cash routes to underweight VDY; post-buy VDY weight
         # reflects initial $40k + $2k buy over $102k total.
         assert res.buy_orders["buy_amount"].sum() == pytest.approx(2_000.0)

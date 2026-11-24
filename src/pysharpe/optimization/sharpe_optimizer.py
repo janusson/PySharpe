@@ -15,12 +15,8 @@ import numpy as np
 import pandas as pd
 from scipy.optimize import minimize
 
-try:
-    from sklearn.covariance import LedoitWolf
-except ImportError:  # pragma: no cover
-    LedoitWolf = None  # type: ignore[assignment]
-
 from pysharpe.exceptions import DataValidationError, ExecutionConfigError
+from pysharpe.optimization.estimators import compute_linear_shrinkage
 from pysharpe.optimization.tax_location import (
     AccountType,
     AssetLocationEngine,
@@ -80,6 +76,8 @@ class SharpeOptimizerConfig:
     account_capacities: dict[AccountType, float] = field(default_factory=dict)
     num_portfolios_monte_carlo: int = 10000
     max_weight: float = 1.0
+    seed: int | None = None
+    solver: str = "slsqp"
 
 
 class SharpeOptimizer:
@@ -291,29 +289,17 @@ class SharpeOptimizer:
     def _estimate_covariance(self) -> np.ndarray:
         """Estimate the annualised asset covariance matrix using Ledoit-Wolf shrinkage.
 
-        Ledoit-Wolf shrinkage guarantees a positive semi-definite estimator
+        Ledoit-Wolf shrinkage guarantees a strictly positive-definite estimator
         even when the sample covariance is singular (e.g. fewer observations
-        than assets).  This prevents ``scipy.optimize`` from encountering
-        matrix-inversion failures inside SLSQP.
+        than assets). This prevents ``scipy.optimize`` from encountering
+        matrix-inversion or non-PSD failures inside SLSQP.
 
         Returns
         -------
         np.ndarray
             (N × N) annualised, shrunk covariance matrix.
         """
-        if LedoitWolf is not None:
-            lw = LedoitWolf()
-            lw.fit(self.returns.values)
-            cov_daily = lw.covariance_
-        else:
-            # Graceful fallback when sklearn is not installed.
-            # The sample covariance may be singular for small datasets.
-            logger.warning(
-                "scikit-learn not available; falling back to sample covariance "
-                "(may be singular for small datasets)."
-            )
-            cov_daily = self.returns.cov().values
-
+        cov_daily = compute_linear_shrinkage(self.returns, target="spherical").values
         return cov_daily * self.num_periods_per_year
 
     def _asset_weights_from_2d(self, weights_2d: np.ndarray) -> np.ndarray:
@@ -383,25 +369,112 @@ class SharpeOptimizer:
         _, _, sr = self.calculate_portfolio_performance(weights)
         return -sr
 
+    def _objective_gradient(self, weights: np.ndarray) -> np.ndarray:
+        """Analytical gradient of the negative Sharpe ratio with respect to weights."""
+        p_ret, p_vol, _ = self.calculate_portfolio_performance(weights)
+        if p_vol <= 1e-12:
+            return np.zeros_like(weights)
+
+        mu = self._net_returns.flatten()
+        rf = self.config.risk_free_rate
+
+        if weights.size == self._num_vars and self._accounts:
+            w2d = weights.reshape(self._num_assets, self._num_accounts)
+            w_asset = w2d.sum(axis=1)
+            cov_w_asset = self._cov @ w_asset
+            cov_w = np.repeat(
+                cov_w_asset[:, np.newaxis], self._num_accounts, axis=1
+            ).flatten()
+        else:
+            cov_w = self._cov @ weights
+
+        # Quotient rule: -grad(SR) = -mu / vol + (ret - rf) / vol^3 * (cov @ w)
+        return -mu / p_vol + (p_ret - rf) / (p_vol**3) * cov_w
+
     # ------------------------------------------------------------------
-    # Monte Carlo initial guess
+    # Monte Carlo candidate generation
     # ------------------------------------------------------------------
 
-    def _generate_random_portfolios(self, num_portfolios: int) -> pd.DataFrame:
-        results = np.zeros((3, num_portfolios))
-        weights_record = []
+    def _sample_candidate_weights(
+        self,
+        num_portfolios: int,
+        seed: int | None = None,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Vectorized generation of random candidate portfolios and performance.
 
-        for i in range(num_portfolios):
-            w = np.random.random(self._num_vars)
-            w /= w.sum()
-            weights_record.append(tuple(w))
-            r, v, s = self.calculate_portfolio_performance(w)
-            results[0, i] = r
-            results[1, i] = v
-            results[2, i] = s
+        Returns (W, p_returns, p_vol, p_sr) where W has shape (num_portfolios, num_vars).
+        """
+        if num_portfolios <= 0:
+            return (
+                np.empty((0, self._num_vars)),
+                np.empty(0),
+                np.empty(0),
+                np.empty(0),
+            )
+
+        rng = np.random.default_rng(seed)
+
+        if not self._accounts:
+            # 1D: Dirichlet distribution on the unit simplex
+            W = rng.dirichlet(np.ones(self._num_assets), size=num_portfolios)
+            if self.config.max_weight < 1.0:
+                W = np.clip(W, 0.0, self.config.max_weight)
+                sums = W.sum(axis=1, keepdims=True)
+                W = np.where(sums > 0, W / sums, 1.0 / self._num_assets)
+            W_asset = W
+            mu_flat = self._net_returns.flatten()
+            p_returns = W @ mu_flat
+        else:
+            # 2D: Generate account-capacity feasible portfolios
+            W2d = np.zeros((num_portfolios, self._num_assets, self._num_accounts))
+            for j in range(self._num_accounts):
+                w_in_acct = rng.dirichlet(
+                    np.ones(self._num_assets), size=num_portfolios
+                )
+                W2d[:, :, j] = w_in_acct * self._capacity_array[j]
+            W = W2d.reshape(num_portfolios, self._num_vars)
+            W_asset = W2d.sum(axis=2)
+            mu_flat = self._net_returns.flatten()
+            p_returns = W @ mu_flat
+
+        Z = W_asset @ self._cov
+        p_var = np.sum(Z * W_asset, axis=1)
+        p_vol = np.sqrt(np.maximum(p_var, 0.0))
+        rf = self.config.risk_free_rate
+        p_sr = np.where(p_vol > 1e-12, (p_returns - rf) / p_vol, 0.0)
+
+        # Invalidate candidates violating max_portfolio_mer
+        if self.config.max_portfolio_mer is not None and self.config.mer_by_ticker:
+            mer_array = np.array(
+                [self.config.mer_by_ticker.get(a, 0.0) for a in self.assets]
+            )
+            for i, ticker in enumerate(self.assets):
+                char = self.config.asset_characteristics.get(ticker)
+                if char is not None:
+                    mer_array[i] = char.mer
+            p_mer = W_asset @ mer_array
+            infeasible = p_mer > self.config.max_portfolio_mer + 1e-6
+            p_sr = np.where(infeasible, -np.inf, p_sr)
+
+        # Invalidate candidates violating max_weight in 2D
+        if self._accounts and self.config.max_weight < 1.0:
+            infeasible_mw = np.any(W_asset > self.config.max_weight + 1e-6, axis=1)
+            p_sr = np.where(infeasible_mw, -np.inf, p_sr)
+
+        return W, p_returns, p_vol, p_sr
+
+    def _generate_random_portfolios(
+        self,
+        num_portfolios: int,
+        seed: int | None = None,
+    ) -> pd.DataFrame:
+        W, p_returns, p_vol, p_sr = self._sample_candidate_weights(
+            num_portfolios, seed=seed
+        )
+        weights_record = [tuple(row) for row in W]
 
         return pd.DataFrame(
-            {"Return": results[0], "Volatility": results[1], "Sharpe": results[2]},
+            {"Return": p_returns, "Volatility": p_vol, "Sharpe": p_sr},
             index=pd.MultiIndex.from_arrays(
                 [range(num_portfolios), weights_record],
                 names=["Portfolio", "Weights"],
@@ -424,6 +497,58 @@ class SharpeOptimizer:
         if self._num_assets == 0:
             return OptimizationResult({}, 0.0, 0.0, 0.0)
 
+        # --- Optional Convex Solver Fast-Path ---
+        if self.config.solver == "convex":
+            from pysharpe.optimization.convex_optimizer import solve_convex_sharpe
+
+            mer_array = None
+            if self.config.max_portfolio_mer is not None and self.config.mer_by_ticker:
+                mer_array = np.array(
+                    [self.config.mer_by_ticker.get(a, 0.0) for a in self.assets]
+                )
+                for i, ticker in enumerate(self.assets):
+                    char = self.config.asset_characteristics.get(ticker)
+                    if char is not None:
+                        mer_array[i] = char.mer
+
+            convex_res = solve_convex_sharpe(
+                self._net_returns,
+                self._cov,
+                self.config.risk_free_rate,
+                capacities=self._capacity_array if self._accounts else None,
+                mer_array=mer_array,
+                max_portfolio_mer=self.config.max_portfolio_mer,
+                max_weight=self.config.max_weight,
+            )
+            if convex_res.status == "OPTIMAL" and convex_res.weights is not None:
+                w_opt = convex_res.weights
+                w_opt /= w_opt.sum()
+                p_ret, p_vol, p_sr = self.calculate_portfolio_performance(w_opt)
+                if self._accounts:
+                    w2d = w_opt.reshape(self._num_assets, self._num_accounts)
+                    weights_map: dict = {}
+                    for i, ticker in enumerate(self.assets):
+                        for j, acct_val in enumerate(self._account_values):
+                            w = float(w2d[i, j])
+                            if w > 1e-8:
+                                weights_map[(ticker, acct_val)] = w
+                else:
+                    weights_map = {
+                        t: float(w)
+                        for t, w in zip(self.assets, w_opt.tolist())
+                        if w > 1e-8
+                    }
+                return OptimizationResult(
+                    weights=weights_map,
+                    expected_return=float(p_ret),
+                    volatility=float(p_vol),
+                    sharpe_ratio=float(p_sr),
+                )
+            logger.info(
+                "Convex solver status: %s. Falling back to SLSQP.",
+                convex_res.status,
+            )
+
         # --- Bounds ---
         bounds = tuple((0.0, self.config.max_weight) for _ in range(self._num_vars))
 
@@ -439,6 +564,20 @@ class SharpeOptimizer:
                     return self._capacity_array[_j] - w2d[:, _j].sum()
 
                 constraints.append({"type": "ineq", "fun": _account_constraint})
+
+            # Asset-level maximum weight constraints: sum_j w_{i, j} <= max_weight
+            if self.config.max_weight < 1.0:
+                for i in range(self._num_assets):
+
+                    def _asset_max_weight_constraint(
+                        x: np.ndarray, _i: int = i
+                    ) -> float:
+                        w2d = x.reshape(self._num_assets, self._num_accounts)
+                        return self.config.max_weight - w2d[_i, :].sum()
+
+                    constraints.append(
+                        {"type": "ineq", "fun": _asset_max_weight_constraint}
+                    )
 
         # --- Aggregate MER constraint (applied to asset-level weights) ---
         if self.config.max_portfolio_mer is not None and self.config.mer_by_ticker:
@@ -468,17 +607,23 @@ class SharpeOptimizer:
             constraints.append({"type": "ineq", "fun": _mer_constraint})
 
         # --- Initial guess ---
-        initial_guess = np.full(self._num_vars, 1.0 / self._num_vars)
+        if self._accounts:
+            init_2d = np.zeros((self._num_assets, self._num_accounts))
+            for j in range(self._num_accounts):
+                init_2d[:, j] = self._capacity_array[j] / self._num_assets
+            initial_guess = init_2d.flatten()
+        else:
+            initial_guess = np.full(self._num_vars, 1.0 / self._num_vars)
+
         if self.config.num_portfolios_monte_carlo > 0:
             try:
-                rp = self._generate_random_portfolios(
-                    self.config.num_portfolios_monte_carlo
+                W_cands, _, _, p_srs = self._sample_candidate_weights(
+                    self.config.num_portfolios_monte_carlo,
+                    seed=self.config.seed,
                 )
-                best_idx = rp["Sharpe"].idxmax()
-                # best_idx is a tuple (Portfolio, Weights) from the MultiIndex;
-                # index [1] extracts the weight vector.
-                best_tuple = cast(tuple, best_idx)
-                initial_guess = np.array(best_tuple[1])
+                best_cand_idx = int(np.argmax(p_srs))
+                if p_srs[best_cand_idx] > -np.inf:
+                    initial_guess = W_cands[best_cand_idx]
             except Exception:
                 logger.debug("Monte Carlo initial-guess failed; using equal weights.")
 
@@ -488,13 +633,28 @@ class SharpeOptimizer:
                 self._objective_function,
                 initial_guess,
                 method="SLSQP",
+                jac=self._objective_gradient,
                 bounds=bounds,
                 constraints=constraints,
             )
-        except np.linalg.LinAlgError as exc:
-            raise RuntimeError(
-                f"Linear-algebra error during SLSQP optimisation: {exc}"
-            ) from exc
+        except Exception as exc:
+            logger.debug(
+                "SLSQP with analytical gradient failed (%s); retrying with numerical gradient.",
+                exc,
+            )
+            try:
+                result = minimize(
+                    self._objective_function,
+                    initial_guess,
+                    method="SLSQP",
+                    jac=None,
+                    bounds=bounds,
+                    constraints=constraints,
+                )
+            except np.linalg.LinAlgError as linalg_exc:
+                raise RuntimeError(
+                    f"Linear-algebra error during SLSQP optimisation: {linalg_exc}"
+                ) from linalg_exc
 
         if not result.success:
             raise RuntimeError(f"SLSQP optimisation failed: {result.message}")

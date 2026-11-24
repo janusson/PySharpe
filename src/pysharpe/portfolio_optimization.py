@@ -26,6 +26,11 @@ from pysharpe.optimization.expected_returns import (
     constant_expected_return,
     shrinkage_expected_return,
 )
+from pysharpe.optimization.export import (
+    prepare_output_dir,
+    save_performance,
+    save_weights,
+)
 from pysharpe.optimization.models import (
     OptimisationPerformance,
     OptimisationResult,
@@ -36,6 +41,7 @@ from pysharpe.optimization.sharpe_optimizer import (
     SharpeOptimizerConfig,
 )
 from pysharpe.optimization.tax_location import ReturnBasis
+from pysharpe.visualization.allocation import plot_allocation
 from pysharpe.visualization.utils import require_matplotlib
 
 _SETTINGS = get_settings()
@@ -129,66 +135,16 @@ def _load_collated_prices(
     return cached.copy(deep=True)
 
 
-def _prepare_output_dir(path: Path) -> Path:
-    target = Path(path).expanduser()
-    target.mkdir(parents=True, exist_ok=True)
-    return target
+_prepare_output_dir = prepare_output_dir
 
 
 def _plot_allocation(result: OptimisationResult, output_dir: Path) -> Path:
-    weights = result.weights.non_zero()
-    if not weights:
-        raise ValueError("No positive weights to plot")
-
-    plt = require_matplotlib()
-    target_dir = _prepare_output_dir(output_dir)
-    output_path = target_dir / f"{result.name}_allocation.png"
-
-    fig, ax = plt.subplots()
-    ax.pie(
-        list(weights.values()),
-        labels=list(weights.keys()),
-        autopct="%1.1f%%",
-        startangle=90,
-    )
-    ax.axis("equal")
-    ax.set_title(f"{result.name} Allocation")
-    plt.savefig(output_path)
-    plt.close(fig)
-    return output_path
+    require_matplotlib()
+    return plot_allocation(result, output_dir)
 
 
-def _save_weights(result: OptimisationResult, output_dir: Path) -> Path:
-    target_dir = _prepare_output_dir(output_dir)
-    output_path = target_dir / f"{result.name}_weights.txt"
-
-    lines = ["ticker,weight"]
-    for ticker, weight in result.weights.allocations.items():
-        lines.append(f"{ticker},{weight:.8f}")
-
-    output_path.write_text("\n".join(lines), encoding="utf-8")
-    return output_path
-
-
-def _save_performance(result: OptimisationResult, output_dir: Path) -> Path:
-    target_dir = _prepare_output_dir(output_dir)
-    output_path = target_dir / f"{result.name}_performance.txt"
-
-    perf = result.performance
-    lines = [
-        f"Expected annual return: {perf.expected_return * 100:.2f}%",
-        f"Annual volatility: {perf.volatility * 100:.2f}%",
-        f"Sharpe Ratio: {perf.sharpe_ratio:.2f}",
-    ]
-    if perf.portfolio_mer is not None:
-        lines.append(f"Portfolio MER: {perf.portfolio_mer * 100:.3f}%")
-
-    lines.append(f"Optimization Window: {perf.start_date} to {perf.end_date}")
-    if perf.limiting_ticker:
-        lines.append(f"Limiting Ticker: {perf.limiting_ticker}")
-
-    output_path.write_text("\n".join(lines), encoding="utf-8")
-    return output_path
+_save_weights = save_weights
+_save_performance = save_performance
 
 
 def optimise_portfolio(
@@ -663,7 +619,7 @@ def optimise_portfolio_for_sharpe(
 
     result = OptimisationResult(
         name=portfolio_name,
-        weights=PortfolioWeights(optimization_result.weights),
+        weights=optimization_result.weights,
         performance=OptimisationPerformance(
             optimization_result.expected_return,
             optimization_result.volatility,

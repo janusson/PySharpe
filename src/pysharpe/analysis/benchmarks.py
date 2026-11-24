@@ -69,6 +69,7 @@ def build_benchmark_characteristics(
 
     Args:
         ticker: Benchmark ticker (e.g. ``"VEQT.TO"``).
+        distribution_yield: Annual distribution yield as a decimal fraction of NAV.
         mer: Annual MER as a decimal fraction; defaults to
             :data:`BENCHMARK_MERS` (``0.0`` when unknown).
         dividend_yield: Annual distribution yield as a decimal; defaults to
