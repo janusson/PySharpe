@@ -485,7 +485,9 @@ def tracking_error(
 ) -> float:
     """Calculate the annualised tracking error between two return series.
 
-    Tracking error is the standard deviation of the return differential.
+    Tracking error is the sample standard deviation of the return differential.
+    Inputs must have the same unique index in the same order. Non-finite
+    observations are excluded pairwise; at least two pairs must remain.
 
     Args:
         returns_a: Periodic returns of the first asset.
@@ -496,7 +498,8 @@ def tracking_error(
         Annualised tracking error as a float.
 
     Raises:
-        ValueError: If the two series have different lengths.
+        ValueError: If the inputs cannot be paired unambiguously, fewer than
+            two finite pairs remain, or the frequency is not positive.
 
     Example:
         >>> import pandas as pd
@@ -506,6 +509,9 @@ def tracking_error(
         >>> metrics.tracking_error(ra, rb, periods_per_year=252)  # doctest: +ELLIPSIS
         0.0...
     """
+    if periods_per_year <= 0:
+        raise ValueError("periods_per_year must be positive")
+
     a_frame, _ = _coerce_to_dataframe(returns_a)
     b_frame, _ = _coerce_to_dataframe(returns_b)
 
@@ -515,10 +521,19 @@ def tracking_error(
             f"got {len(a_frame)} vs {len(b_frame)}."
         )
 
-    a_numeric = _prep_numeric(a_frame)
-    b_numeric = _prep_numeric(b_frame)
+    if a_frame.shape[1] != 1 or b_frame.shape[1] != 1:
+        raise ValueError("Each return input must have exactly one column.")
+    if not a_frame.index.is_unique or not b_frame.index.is_unique:
+        raise ValueError("Return series indexes must be unique.")
+    if not a_frame.index.equals(b_frame.index):
+        raise ValueError("Return series must have the same index in the same order.")
+
+    a_numeric = _prep_numeric(a_frame, drop_all_na_rows=False)
+    b_numeric = _prep_numeric(b_frame, drop_all_na_rows=False)
 
     diff = a_numeric.iloc[:, 0] - b_numeric.iloc[:, 0]
+    if diff.count() < 2:
+        raise ValueError("Tracking error requires at least two finite return pairs.")
     return float(diff.std(ddof=1) * np.sqrt(periods_per_year))
 
 
