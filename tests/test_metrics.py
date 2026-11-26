@@ -863,3 +863,47 @@ def test_max_drawdown_duration_returns_int():
     series = pd.Series([100, 90, 100])
     result = max_drawdown_duration(series)
     assert isinstance(result, int)
+
+
+def test_tracking_error_rejects_different_dates_with_same_length():
+    dates = pd.date_range("2024-01-01", periods=3)
+    asset = pd.Series([0.01, 0.02, 0.03], index=dates)
+    benchmark = pd.Series([0.0, 0.0, 0.01], index=dates + pd.Timedelta(days=1))
+    with pytest.raises(ValueError, match="index"):
+        tracking_error(asset, benchmark)
+
+
+def test_tracking_error_rejects_duplicate_dates():
+    dates = pd.to_datetime(["2024-01-01", "2024-01-01", "2024-01-02"])
+    returns = pd.Series([0.01, 0.02, 0.03], index=dates)
+    with pytest.raises(ValueError, match="unique"):
+        tracking_error(returns, returns)
+
+
+def test_tracking_error_rejects_multi_column_input():
+    returns = pd.DataFrame({"A": [0.01, 0.02], "B": [0.03, 0.04]})
+    with pytest.raises(ValueError, match="one column"):
+        tracking_error(returns, returns)
+
+
+def test_tracking_error_requires_two_finite_pairs():
+    asset = pd.Series([0.01, float("nan"), 0.03])
+    benchmark = pd.Series([0.0, 0.01, float("nan")])
+    with pytest.raises(ValueError, match="two"):
+        tracking_error(asset, benchmark)
+
+
+def test_tracking_error_uses_only_finite_date_pairs():
+    asset = pd.Series([0.01, float("nan"), 0.05, 0.02])
+    benchmark = pd.Series([0.0, 0.04, 0.02, float("inf")])
+    # Active returns 0.01 and 0.03 have sample standard deviation sqrt(0.0002).
+    assert tracking_error(asset, benchmark, periods_per_year=1) == pytest.approx(
+        0.01414213562373095
+    )
+
+
+@pytest.mark.parametrize("frequency", [0, -1])
+def test_tracking_error_rejects_nonpositive_frequency(frequency):
+    returns = pd.Series([0.01, 0.02])
+    with pytest.raises(ValueError, match="periods_per_year"):
+        tracking_error(returns, returns, periods_per_year=frequency)
