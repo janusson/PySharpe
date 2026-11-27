@@ -53,6 +53,20 @@ class ExecutionConfig:
     dividend_yield_estimate: float = 0.02
     withholding_tax_rate: float = 0.15
 
+    def __post_init__(self) -> None:
+        if not (0.0 <= self.dividend_yield_estimate <= 0.20):
+            raise ValueError(
+                f"dividend_yield_estimate must be between 0.0 and 0.20, "
+                f"got {self.dividend_yield_estimate}"
+            )
+        if not (0.0 <= self.withholding_tax_rate <= 1.0):
+            raise ValueError(
+                f"withholding_tax_rate must be between 0.0 and 1.0, "
+                f"got {self.withholding_tax_rate}"
+            )
+        if self.fx_fee_bps < 0.0:
+            raise ValueError(f"fx_fee_bps cannot be negative, got {self.fx_fee_bps}")
+
     @property
     def tax_drag_applies(self) -> bool:
         """Return True when the account type triggers US withholding-tax drag."""

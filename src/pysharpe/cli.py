@@ -393,6 +393,42 @@ def _handle_plot(args: argparse.Namespace) -> int:
     return 0
 
 
+def _handle_init(args: argparse.Namespace) -> int:
+    base_dir = args.dir
+    (base_dir / "data" / "portfolios").mkdir(parents=True, exist_ok=True)
+    (base_dir / "data" / "prices").mkdir(parents=True, exist_ok=True)
+    (base_dir / "data" / "exports").mkdir(parents=True, exist_ok=True)
+
+    config_path = base_dir / "portfolio_config.json"
+    if not config_path.exists():
+        config_path.write_text(
+            json.dumps(
+                {
+                    "account_type": "NON_REG",
+                    "allow_fractional": True,
+                    "fx_fee_bps": 0.0,
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+    print(f"Initialized PySharpe workspace in {base_dir}")
+    return 0
+
+
+def _handle_cache(args: argparse.Namespace) -> int:
+    from pysharpe.data.fetcher import DuckDBCachedPriceFetcher, YFinancePriceFetcher
+
+    if args.clear:
+        fetcher = DuckDBCachedPriceFetcher(YFinancePriceFetcher())
+        fetcher.clear_cache()
+        print("DuckDB cache cleared.")
+    else:
+        print("No action specified. Use --clear to clear the cache.")
+    return 0
+
+
 def _handle_rebalance(args: argparse.Namespace) -> int:
     """Execute the user-facing rebalance CLI workflow.
 
@@ -423,6 +459,29 @@ def _build_parser() -> argparse.ArgumentParser:
         description="Portfolio analytics helpers for optimisation and simulations.",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
+
+    # init
+    init = subparsers.add_parser(
+        "init",
+        help="Initialize a standard workspace directory structure.",
+    )
+    init.add_argument(
+        "--dir",
+        type=Path,
+        default=Path.cwd(),
+        help="Directory to initialize (default: current directory).",
+    )
+
+    # cache
+    cache = subparsers.add_parser(
+        "cache",
+        help="Manage the DuckDB price cache.",
+    )
+    cache.add_argument(
+        "--clear",
+        action="store_true",
+        help="Clear all cached prices from the DuckDB file.",
+    )
 
     # allocate
     allocate = subparsers.add_parser(
@@ -639,6 +698,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if args.command == "optimise":
             return _handle_optimise(args)
+        if args.command == "init":
+            return _handle_init(args)
+        if args.command == "cache":
+            return _handle_cache(args)
         if args.command == "allocate":
             return _handle_allocate(args)
         if args.command == "rebalance":

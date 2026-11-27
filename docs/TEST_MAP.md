@@ -104,6 +104,9 @@ your change instead of the full suite every time.
 - `pysharpe.workflows`
 - `pysharpe.optimization.models`
 
+## `test_cli_pipeline_acceptance.py`
+- Offline end-to-end acceptance test of the CLI pipeline (`optimise`, `rebalance`, `allocate`)
+
 ## `test_package_api.py`
 - `pysharpe.__init__`
 
@@ -244,7 +247,7 @@ your change instead of the full suite every time.
 | `analysis/tactical_momentum.py` trend rules | `pytest tests/test_tactical_extensions.py tests/test_tactical_momentum.py` |
 | `analysis/portfolio_overlap.py` | `pytest tests/test_tactical_extensions.py` |
 | `app.py`, `app/*.py`, `demo.py` | `pytest tests/test_app_streamlit.py tests/test_app_helpers.py tests/test_app_analysis_cache.py tests/test_offline_example.py` |
-| `cli.py` | `pytest tests/test_cli.py` |
+| `cli.py` | `pytest tests/test_cli.py tests/test_cli_pipeline_acceptance.py` |
 | `config.py` | `pytest tests/test_config.py tests/test_2d_allocation.py` |
 | `data/collation.py` | `pytest tests/test_collation.py` |
 | `data/fetcher.py` | `pytest tests/test_fetcher.py tests/test_fx_adjustment.py tests/test_data_fetcher_cache.py tests/test_collation.py` |

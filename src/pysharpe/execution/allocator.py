@@ -99,6 +99,17 @@ class AllocationConfig:
                 self, "available_contribution_room", dict(self.account_room)
             )
 
+        if (
+            self.weight_underweight < 0
+            or self.weight_valuation < 0
+            or self.weight_tax_efficiency < 0
+        ):
+            raise ValueError("Allocation weights cannot be negative")
+        if self.min_allocation_dollars < 0.0:
+            raise ValueError(
+                f"min_allocation_dollars cannot be negative, got {self.min_allocation_dollars}"
+            )
+
 
 # ---------------------------------------------------------------------------
 # Scoring utilities (unchanged)

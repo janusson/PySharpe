@@ -6,6 +6,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import time
 from abc import ABC, abstractmethod
 
 import pandas as pd
@@ -356,6 +357,13 @@ class DuckDBCachedPriceFetcher(PriceFetcher):
         key_string = json.dumps(params, sort_keys=True)
         return hashlib.sha256(key_string.encode()).hexdigest()
 
+    def clear_cache(self) -> None:
+        """Clear all cached prices from the DuckDB file."""
+        with self._get_connection() as conn:
+            conn.execute("DELETE FROM cached_prices")
+            conn.execute("DELETE FROM cache_metadata")
+            logger.info("DuckDB cache cleared.")
+
     def fetch_history(
         self,
         ticker: str,
@@ -569,14 +577,41 @@ class YFinancePriceFetcher(PriceFetcher):
         request_payload.update(self._history_overrides)
 
         logger.info("Fetching history for %s", ticker)
-        try:
-            history = yf.Ticker(ticker).history(**request_payload)
-        except Exception as exc:  # pragma: no cover - network issues
-            raise PriceHistoryError(
-                f"Failed to download history for {ticker}: {exc}"
-            ) from exc
 
-        if history.empty:
-            raise PriceHistoryError(f"No data returned for {ticker}")
+        max_attempts = 3
+        for attempt in range(1, max_attempts + 1):
+            try:
+                history = yf.Ticker(ticker).history(**request_payload)
+            except Exception as exc:  # pragma: no cover - network issues
+                if attempt == max_attempts:
+                    raise PriceHistoryError(
+                        f"Failed to download history for {ticker} after {max_attempts} attempts: {exc}"
+                    ) from exc
 
-        return history
+                delay = attempt * 2
+                logger.warning(
+                    "Attempt %d/%d failed for %s: %s. Retrying in %d seconds...",
+                    attempt,
+                    max_attempts,
+                    ticker,
+                    exc,
+                    delay,
+                )
+                time.sleep(delay)
+                continue
+
+            if history.empty:
+                if attempt == max_attempts:
+                    raise PriceHistoryError(f"No data returned for {ticker}")
+                delay = attempt * 2
+                logger.warning(
+                    "Attempt %d/%d returned empty DataFrame for %s. Retrying in %d seconds...",
+                    attempt,
+                    max_attempts,
+                    ticker,
+                    delay,
+                )
+                time.sleep(delay)
+                continue
+
+            return history
