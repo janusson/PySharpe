@@ -1,5 +1,37 @@
 # Gotchas
 
+### 2026 — Minimum-allocation renormalisation refunded capped contribution room
+
+- Symptom: `allocate_contribution` recommended more than a registered
+  account's declared `available_contribution_room` (a $100 TFSA room received
+  $2,012), and in another shape deployed $1,100 of a $1,000 contribution.
+- Root cause: the account-aware branch (`_allocate_with_dynamic_reroute`)
+  capped each wrapper first, then `_apply_min_allocation` re-normalised
+  **`raw_allocation`** across every row at or above `min_allocation_dollars`
+  and overwrote `recommended_allocation`.  That pass discarded the room caps
+  *and* re-funded NON_REG spillover rows that had already been counted once,
+  so the total could exceed the contribution.  Location and extent of the
+  room caps must come from one funding vector, not from a post-hoc pass.
+- Fix: `_deployable_needs()` applies the minimum-allocation policy to the raw
+  need **before** any cap (rows below the threshold are unfunded and the rest
+  re-normalised to the contribution), and both branches consume that single
+  vector; the loop reads each row's budget from it rather than from the
+  reporting column `raw_allocation`.
+- Guard: any post-processing that rescales `recommended_allocation` must
+  prove `sum(recommended) <= contribution_dollars` and
+  `sum(recommended | account) <= room[account]`.  Never re-derive a capped
+  allocation from the uncapped need vector.
+- Regression tests: `tests/test_2d_allocation.py`
+  (`TestAllocatorRoomCompliance::test_recommended_allocation_never_exceeds_account_room`,
+  `::test_minimum_allocation_never_overspends_contribution`), plus the
+  positional row-detection repair in `TestAllocatorOverflow` (see below).
+- Related local artefact: `allocate_contribution` sorts its output, so an
+  appended spillover row cannot be identified by `index >= len(original)`.
+  `_overflow_rows()` in the test module detects them by the duplicated
+  `(ticker, target_account)` pair instead; the positional check silently
+  inspected the wrong rows (and made one test vacuous) once the sort order was
+  corrected.
+
 ### 2026 — Carried walk-forward transitions must solve self-financing post-fee turnover
 
 - Symptom: `HistoricalBacktester(..., initial_shares=...)` broke dollar
