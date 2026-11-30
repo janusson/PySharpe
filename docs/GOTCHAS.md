@@ -891,3 +891,25 @@ return series before interpreting estimates.
   boundary cases. Related subtraction search: `rg 'returns_a\s*-\s*returns_b|iloc\[:,\s*0\].*[-+]' src/pysharpe`.
   The rolling comparison path aligns prices upstream; its missing-price
   temporal semantics are a separate investigation.
+
+### 2026 — Superficial-loss re-routing rewrote account wrapper and trade date
+
+- `SuperficialLossGuardrail.validate_trade_slate` removed blocked purchases by
+  matching a `(ticker, date, account_type)` key, so a same-day SELL of the
+  blocked ticker was dropped from the slate along with its cash proceeds. The
+  replacement order it created then hard-coded `account_type="TFSA"` and
+  `date=date.today()`, so cash blocked for an RRSP/LIRA/FHSA/RESP purchase
+  reappeared in a TFSA row dated the wall clock — a different wrapper, a
+  different ±30-day window, and a non-deterministic plan.
+- Blocked purchases are now selected by position in the caller's slate, and the
+  replacement order inherits the blocked purchase's account wrapper and trade
+  date. Cash blocked for the same ticker is still aggregated into one order.
+- Regression tests: `TestValidateTradeSlate::test_rerouted_order_keeps_blocked_account_wrapper`,
+  `::test_rerouted_order_keeps_blocked_trade_date`,
+  `::test_blocking_drops_only_the_violating_purchase`, and
+  `::test_reroute_aggregates_blocked_cash_per_ticker` in
+  `tests/test_tax_compliance.py`.
+- Grep guard: `grep -rn 'account_type="TFSA"' src/pysharpe/` must return 0
+  matches. `date.today()` is legitimate only where a user-facing default
+  snapshot date is parsed (`execution/rebalance.py::_parse_as_of`); it must
+  never stamp a generated order inside a pure decision path.

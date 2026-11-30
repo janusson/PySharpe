@@ -512,6 +512,90 @@ class TestValidateTradeSlate:
         # Either empty or a low-confidence placeholder
         assert len(buys) <= 1
 
+    def test_rerouted_order_keeps_blocked_account_wrapper(self):
+        """Cash freed by a blocked registered purchase stays in that account.
+
+        A rerouted order emitted as ``TFSA`` for a blocked ``RRSP`` purchase
+        would move money into the wrong wrapper, silently dropping the treaty
+        protection that motivated the RRSP purchase in the first place.
+        """
+        guardrail = SuperficialLossGuardrail()
+        guardrail.record_transaction(_sell("VFV.TO", _d(-10), price=90.0))
+
+        proposed = [_buy("VOO", _d(0), account="RRSP", price=100.0, shares=5.0)]
+        validated, violations = guardrail.validate_trade_slate(
+            proposed, {"VDY.TO": 0.80}
+        )
+
+        assert len(violations) == 1
+        rerouted = [txn for txn in validated if txn.is_buy]
+        assert [txn.ticker for txn in rerouted] == ["VDY.TO"]
+        assert rerouted[0].account_type == "RRSP"
+
+    def test_rerouted_order_keeps_blocked_trade_date(self):
+        """The rerouted order is dated when the blocked purchase was dated.
+
+        Stamping it with the wall clock instead would move the replacement
+        order outside the slate's own ±30-day window whenever the slate is
+        validated or recorded later.
+        """
+        guardrail = SuperficialLossGuardrail()
+        guardrail.record_transaction(_sell("VFV.TO", _d(-10), price=90.0))
+
+        trade_date = _d(0)
+        proposed = [_buy("VOO", trade_date, account="TFSA", price=100.0, shares=5.0)]
+        validated, violations = guardrail.validate_trade_slate(
+            proposed, {"VDY.TO": 0.80}
+        )
+
+        assert len(violations) == 1
+        rerouted = [txn for txn in validated if txn.is_buy]
+        assert [txn.ticker for txn in rerouted] == ["VDY.TO"]
+        assert rerouted[0].date == trade_date
+
+    def test_blocking_drops_only_the_violating_purchase(self):
+        """A same-day SELL of the blocked ticker survives the blocked BUY.
+
+        Blocked orders are identified by position in the slate, not by a
+        (ticker, date, account) key, so the interlock never removes an
+        unrelated sell and its proceeds from the plan.
+        """
+        guardrail = SuperficialLossGuardrail()
+        guardrail.record_transaction(_sell("VFV.TO", _d(-10), price=90.0))
+
+        obuy = _buy("VOO", _d(0), account="TFSA", price=100.0, shares=5.0)
+        osell = _sell(
+            "VOO",
+            _d(0),
+            account="TFSA",
+            price=110.0,
+            shares=4.0,
+            acb_per_share=100.0,
+        )
+        validated, violations = guardrail.validate_trade_slate([obuy, osell])
+
+        assert len(violations) == 1
+        assert [(txn.ticker, txn.action) for txn in validated] == [("VOO", "SELL")]
+
+    def test_reroute_aggregates_blocked_cash_per_ticker(self):
+        """Two blocked purchases of the same ticker produce one rerouted buy."""
+        guardrail = SuperficialLossGuardrail()
+        guardrail.record_transaction(_sell("VFV.TO", _d(-10), price=90.0))
+
+        proposed = [
+            _buy("VOO", _d(0), account="TFSA", price=100.0, shares=5.0),
+            _buy("VOO", _d(1), account="TFSA", price=100.0, shares=3.0),
+        ]
+        validated, violations = guardrail.validate_trade_slate(
+            proposed, {"VDY.TO": 0.80}
+        )
+
+        assert len(violations) == 2
+        rerouted = [txn for txn in validated if txn.is_buy]
+        assert [txn.ticker for txn in rerouted] == ["VDY.TO"]
+        assert rerouted[0].total_amount == 800.0
+        assert rerouted[0].date == _d(0)
+
     def test_violation_message_content(self):
         guardrail = SuperficialLossGuardrail()
         guardrail.record_transaction(_buy("VFV.TO", _d(-15), account="TFSA"))
