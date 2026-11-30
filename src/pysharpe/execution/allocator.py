@@ -346,10 +346,18 @@ def allocate_contribution(
     df["spillover_account"] = None
     df["recalculated_score"] = np.nan
 
+    # One funding vector drives both branches.  The minimum-allocation policy
+    # is applied to the *need* before any room cap, so a capped wrapper can
+    # never be re-funded past its room — or past the contribution itself — by
+    # a later re-normalisation of the raw needs.
+    deployable = _deployable_needs(df, contribution_dollars, config)
+
     if not has_accounts:
-        _apply_min_allocation(df, contribution_dollars, config)
+        df["recommended_allocation"] = deployable
     else:
-        _allocate_with_dynamic_reroute(df, contribution_dollars, config, engine)
+        _allocate_with_dynamic_reroute(
+            df, contribution_dollars, config, engine, deployable
+        )
 
     # --- Weight increase ---
     portfolio_value = df["current_value"].sum()
@@ -381,23 +389,27 @@ def _resolve_account(row: pd.Series) -> AccountType | None:
         return None
 
 
-def _apply_min_allocation(
+def _deployable_needs(
     df: pd.DataFrame,
     contribution_dollars: float,
     config: AllocationConfig,
-    *,
-    source_col: str = "raw_allocation",
-) -> None:
-    min_alloc = config.min_allocation_dollars
-    eligible = df[source_col] >= min_alloc
-    if eligible.any():
-        sub = df.loc[eligible, source_col]
-        df.loc[eligible, "recommended_allocation"] = (
-            sub / sub.sum() * contribution_dollars
-        )
-    else:
-        idx_max = df[source_col].idxmax()
-        df.loc[idx_max, "recommended_allocation"] = contribution_dollars
+) -> pd.Series:
+    """Apply the minimum-allocation policy to the raw need vector.
+
+    Rows whose raw need does not reach ``min_allocation_dollars`` are not
+    funded; the survivors are re-normalised so the whole contribution is
+    deployed.  When no row clears the threshold the largest need receives the
+    entire contribution.  Applying this before room caps keeps the cap
+    arithmetic authoritative.
+    """
+    need = df["raw_allocation"].fillna(0.0).astype(float)
+    kept = need.where(need >= config.min_allocation_dollars, 0.0)
+    if kept.sum() > 0:
+        return kept / kept.sum() * contribution_dollars
+
+    funded = pd.Series(0.0, index=df.index)
+    funded.at[need.idxmax()] = contribution_dollars
+    return funded
 
 
 def _allocate_with_dynamic_reroute(
@@ -405,6 +417,7 @@ def _allocate_with_dynamic_reroute(
     contribution_dollars: float,
     config: AllocationConfig,
     engine: AssetLocationEngine,
+    deployable: pd.Series,
 ) -> None:
     """Account-aware loop that creates new NON_REG rows on overflow and re-sorts.
 
@@ -418,6 +431,11 @@ def _allocate_with_dynamic_reroute(
     room = deepcopy(dict(config.available_contribution_room))
     chars = config.asset_characteristics
     processed: set = set()
+
+    # ``deployable`` is the authoritative amount per original row.  Spillover
+    # rows appended below are registered here too, so every row's budget is
+    # read from one place instead of from the reporting column.
+    amounts: dict = deployable.to_dict()
 
     # Allocate fresh indices for new rows we may append
     idx_max = df.index.max()
@@ -451,9 +469,10 @@ def _allocate_with_dynamic_reroute(
         unprocessed = unprocessed.sort_values("opportunity_score", ascending=False)
         top_idx = unprocessed.index[0]
         row = df.loc[top_idx]
-        raw = float(row.get("raw_allocation", 0.0))
+        raw = float(amounts.get(top_idx, 0.0))
 
-        # NaN raw_allocation (e.g. from divide-by-zero upstream) is unrecoverable
+        # A row with no deployable budget — unfunded by the minimum-allocation
+        # policy, or non-finite upstream — is finalised at zero.
         if raw <= 0 or np.isnan(raw):
             processed.add(top_idx)
             continue
@@ -488,6 +507,7 @@ def _allocate_with_dynamic_reroute(
             _append_overflow_row(
                 df, next_idx, row, overflow, ticker, config, engine, chars
             )
+            amounts[next_idx] = overflow
             next_idx += 1
 
             logger.info(
@@ -509,6 +529,7 @@ def _allocate_with_dynamic_reroute(
             processed.add(top_idx)
 
             _append_overflow_row(df, next_idx, row, raw, ticker, config, engine, chars)
+            amounts[next_idx] = raw
             next_idx += 1
 
             logger.debug(
@@ -518,9 +539,6 @@ def _allocate_with_dynamic_reroute(
                 raw,
                 AccountType.NON_REG.value,
             )
-
-    # --- Apply minimum allocation ---
-    _apply_min_allocation(df, contribution_dollars, config)
 
 
 def _append_overflow_row(

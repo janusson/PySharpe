@@ -14,7 +14,8 @@ your change instead of the full suite every time.
 
 ## `test_2d_allocation.py`
 - `pysharpe.config`
-- `pysharpe.execution.allocator`
+- `pysharpe.execution.allocator` (scoring, spillover loop, minimum-allocation
+  policy, contribution-room caps and total-contribution conservation)
 - `pysharpe.optimization.sharpe_optimizer`
 - `pysharpe.optimization.tax_location`
 
