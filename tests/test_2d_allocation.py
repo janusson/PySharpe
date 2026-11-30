@@ -356,6 +356,18 @@ def _make_scored_df(
     return score_opportunities(df, config)
 
 
+def _overflow_rows(result: pd.DataFrame, original: pd.DataFrame) -> pd.DataFrame:
+    """Select the rows the spillover loop appended to *original*.
+
+    ``allocate_contribution`` sorts its output by recommended allocation, so a
+    row's position cannot identify it as appended.  An overflow row instead
+    shows up as an extra row for an existing ``(ticker, target_account)``
+    pair.
+    """
+    duplicated = result.duplicated(subset=["ticker", "target_account"], keep="first")
+    return result[duplicated]
+
+
 class TestAllocatorOverflow:
     """Verify spillover logic when tax-advantaged room is exhausted."""
 
@@ -405,7 +417,7 @@ class TestAllocatorOverflow:
         )
 
         # At least one overflow row should target NON_REG
-        new_rows = result[result.index >= original_len]
+        new_rows = _overflow_rows(result, df)
         non_reg_new = new_rows[new_rows["target_account"] == AccountType.NON_REG.value]
         assert len(non_reg_new) > 0, "No new NON_REG overflow rows were created"
 
@@ -416,7 +428,6 @@ class TestAllocatorOverflow:
     ) -> None:
         """Overflow rows must have a valid opportunity_score."""
         df = _make_scored_df(tax_chars=asset_chars, tax_profile=tax_profile)
-        original_len = len(df)
 
         alloc_config = AllocationConfig(
             available_contribution_room={AccountType.TFSA: 50.0},
@@ -428,7 +439,8 @@ class TestAllocatorOverflow:
         result = allocate_contribution(
             df, contribution_dollars=5000.0, config=alloc_config
         )
-        new_rows = result[result.index >= original_len]
+        new_rows = _overflow_rows(result, df)
+        assert len(new_rows) > 0, "Expected NON_REG overflow rows"
 
         for _, row in new_rows.iterrows():
             if row.get("target_account") == AccountType.NON_REG.value:
@@ -470,7 +482,6 @@ class TestAllocatorOverflow:
     ) -> None:
         """Every spillover_row's ``spillover_account`` must be NON_REG."""
         df = _make_scored_df(tax_chars=asset_chars, tax_profile=tax_profile)
-        original_len = len(df)
 
         alloc_config = AllocationConfig(
             available_contribution_room={
@@ -486,10 +497,9 @@ class TestAllocatorOverflow:
             df, contribution_dollars=5000.0, config=alloc_config
         )
 
-        # Original rows that have spillover_account set
-        spill_rows = result[
-            result["spillover_account"].notna() & (result.index < original_len)
-        ]
+        # Original rows that have spillover_account set (appended rows never do)
+        spill_rows = result[result["spillover_account"].notna()]
+        assert len(spill_rows) > 0, "Expected at least one spillover row"
         for _, row in spill_rows.iterrows():
             assert row["spillover_account"] == AccountType.NON_REG.value, (
                 f"Expected NON_REG spillover, got {row['spillover_account']}"
@@ -517,6 +527,80 @@ class TestAllocatorOverflow:
             df, contribution_dollars=5000.0, config=alloc_config
         )
         assert len(result) > 0
+
+
+class TestAllocatorRoomCompliance:
+    """Contribution room stays a hard cap after the minimum-allocation pass.
+
+    The spillover loop and the minimum-allocation pass must agree on one
+    funding vector: re-normalising the *raw* need after the loop let
+    room-capped rows (and their NON_REG spillover rows) be refunded past both
+    their account room and the contribution itself.
+    """
+
+    def test_recommended_allocation_never_exceeds_account_room(self) -> None:
+        """A capped wrapper receives at most its remaining room."""
+        state = pd.DataFrame(
+            {
+                "ticker": ["VFV", "VDY"],
+                "current_value": [5000.0, 5000.0],
+                "target_weight": [0.5, 0.5],
+                "target_account": [
+                    AccountType.TFSA.value,
+                    AccountType.RRSP.value,
+                ],
+            }
+        )
+        config = AllocationConfig(
+            available_contribution_room={
+                AccountType.TFSA: 100.0,
+                AccountType.RRSP: 10_000.0,
+            },
+            min_allocation_dollars=1.0,
+        )
+
+        result = allocate_contribution(
+            score_opportunities(state, config), 1000.0, config
+        )
+
+        per_account = result.groupby("target_account")["recommended_allocation"].sum()
+        tfsa = float(per_account.get(AccountType.TFSA.value, 0.0))
+        assert tfsa == pytest.approx(100.0), (
+            f"TFSA room of $100 must bind exactly, got ${tfsa:,.2f} recommended"
+        )
+        assert float(result["recommended_allocation"].sum()) == pytest.approx(1000.0)
+
+    def test_minimum_allocation_never_overspends_contribution(self) -> None:
+        """Rows below the minimum are dropped without inflating the total."""
+        scored = pd.DataFrame(
+            {
+                "ticker": ["A", "B"],
+                "current_value": [5000.0, 5000.0],
+                "target_account": [AccountType.TFSA.value, AccountType.RRSP.value],
+                # Need ratio 1:9 → raw allocations of $100 and $900.
+                "underweight": [0.2, 1.8],
+                "valuation_score": [0.5, 0.5],
+                "opportunity_score": [0.8, 0.2],
+            }
+        )
+        config = AllocationConfig(
+            available_contribution_room={
+                AccountType.TFSA: 1000.0,
+                AccountType.RRSP: 0.0,
+            },
+            min_allocation_dollars=200.0,
+        )
+
+        result = allocate_contribution(scored, 1000.0, config)
+
+        total = float(result["recommended_allocation"].sum())
+        assert total == pytest.approx(1000.0), (
+            f"Allocated ${total:,.2f} of a $1,000 contribution"
+        )
+        dropped = result.loc[result["ticker"] == "A", "recommended_allocation"]
+        assert float(dropped.sum()) == pytest.approx(0.0), (
+            "$100 need is below the $200 minimum and must not be funded"
+        )
 
 
 # ---------------------------------------------------------------------------
