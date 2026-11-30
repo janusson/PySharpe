@@ -42,4 +42,16 @@ def configure_logging(log_dir: Path | None = None, level: str | None = None) -> 
     return log_path
 
 
-__all__ = ["configure_logging"]
+def configure_warning_filters() -> None:
+    """Filter out noisy third-party migration and convergence warnings.
+
+    Suppresses ArviZ migration notices and statsmodels non-stationary or
+    frequency warnings from leaking into user-facing CLI and dashboard outputs.
+    """
+    import warnings
+
+    warnings.filterwarnings("ignore", module="arviz.*")
+    warnings.filterwarnings("ignore", module="statsmodels.*")
+
+
+__all__ = ["configure_logging", "configure_warning_filters"]

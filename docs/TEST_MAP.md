@@ -95,6 +95,11 @@ your change instead of the full suite every time.
 - `pysharpe.workflows`
 - `pysharpe.optimization.models`
 
+## `test_error_ux.py`
+- `pysharpe.exceptions` (`suggest_remedy`, `format_actionable_error`)
+- `pysharpe.cli` (typed error handling without tracebacks, `--debug` flag, startup warning suppression)
+- `app.py` (`render_app_error`, safe upload/download state error handling)
+
 ## `test_package_api.py`
 - `pysharpe.__init__`
 
@@ -234,8 +239,8 @@ your change instead of the full suite every time.
 | `analysis/tactical_walk_forward.py` | `pytest tests/test_tactical_momentum.py` |
 | `analysis/tactical_momentum.py` trend rules | `pytest tests/test_tactical_extensions.py tests/test_tactical_momentum.py` |
 | `analysis/portfolio_overlap.py` | `pytest tests/test_tactical_extensions.py` |
-| `app.py`, `app/*.py`, `demo.py` | `pytest tests/test_app_streamlit.py tests/test_app_helpers.py tests/test_app_analysis_cache.py tests/test_offline_example.py` |
-| `cli.py` | `pytest tests/test_cli.py` |
+| `app.py`, `app/*.py`, `demo.py` | `pytest tests/test_app_streamlit.py tests/test_app_helpers.py tests/test_app_analysis_cache.py tests/test_offline_example.py tests/test_error_ux.py` |
+| `cli.py` | `pytest tests/test_cli.py tests/test_error_ux.py` |
 | `config.py` | `pytest tests/test_config.py tests/test_2d_allocation.py` |
 | `data/collation.py` | `pytest tests/test_collation.py` |
 | `data/fetcher.py` | `pytest tests/test_fetcher.py tests/test_fx_adjustment.py tests/test_data_fetcher_cache.py tests/test_collation.py` |
@@ -243,7 +248,7 @@ your change instead of the full suite every time.
 | `data/linkage.py` | `pytest tests/test_data_linkage.py` |
 | `data/portfolio.py` | `pytest tests/test_portfolio_repository.py` |
 | `data_collector.py` | `pytest tests/test_data_collector.py` |
-| `exceptions.py` | `pytest tests/test_optimization_base.py tests/test_covariance_shrinkage.py tests/test_black_litterman.py tests/test_optimization_hrp.py` |
+| `exceptions.py` | `pytest tests/test_error_ux.py tests/test_optimization_base.py tests/test_covariance_shrinkage.py tests/test_black_litterman.py tests/test_optimization_hrp.py` |
 | `execution/allocator.py` | `pytest tests/test_2d_allocation.py tests/test_rebalance_demo_example.py` |
 | `execution/brokerage.py` | `pytest tests/test_brokerage.py` |
 | `execution/cash_flow_rebalance.py` | `pytest tests/test_cash_flow_rebalance.py` |

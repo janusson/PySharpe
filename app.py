@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import warnings
 from typing import Literal, cast
 
 import pandas as pd
@@ -55,9 +56,17 @@ from pysharpe.app.data import (
 )
 from pysharpe.app.dca import render_dca_projection as _render_dca_projection
 from pysharpe.app.rebalance_ui import render_execution_tab
-from pysharpe.exceptions import DataValidationError
+from pysharpe.exceptions import (
+    DataValidationError,
+    PySharpeError,
+    suggest_remedy,
+)
 from pysharpe.optimization.tax_location import ReturnBasis
 from pysharpe.visualization import simulate_dca  # noqa: F401 - re-exported for tests
+
+# Suppress noisy third-party warnings (ArviZ migration notice, statsmodels convergence)
+warnings.filterwarnings("ignore", module="arviz.*")
+warnings.filterwarnings("ignore", module="statsmodels.*")
 
 #: Default sidebar tickers — broad-market, CAD-denominated index ETFs.
 DEFAULT_TICKERS = "VFV.TO, VCN.TO, VDY.TO, QQC.TO"
@@ -213,6 +222,23 @@ def _get_cached_analysis(controls: dict[str, object]) -> dict | None:
     return cast(dict, entry["results"])
 
 
+def render_app_error(
+    exc: BaseException | str,
+    prefix: str | None = None,
+    suggestion: str | None = None,
+) -> None:
+    """Render an actionable error banner in the Streamlit UI without a traceback."""
+    if isinstance(exc, BaseException):
+        msg = str(exc).strip() or exc.__class__.__name__
+        action = suggestion or suggest_remedy(exc)
+    else:
+        msg = str(exc).strip()
+        action = suggestion or "Check input parameters and data format."
+
+    header = f"**{prefix}:** {msg}" if prefix else f"**Error:** {msg}"
+    st.error(f"{header}\n\n**Suggested action:** {action}")
+
+
 def _ensure_analysis(controls: dict[str, object]) -> dict | None:
     """Run metrics + optimisation once and cache the results by signature."""
 
@@ -228,8 +254,8 @@ def _ensure_analysis(controls: dict[str, object]) -> dict | None:
     price_snapshot = price_data.copy(deep=True)
     try:
         metrics_result = compute_metrics(price_data)
-    except ValueError as exc:
-        st.error(str(exc))
+    except (ValueError, PySharpeError) as exc:
+        render_app_error(exc, prefix="Portfolio Metrics Calculation")
         return None
 
     custom_weights = cast("dict[str, float]", controls.get("custom_weights", {}) or {})
@@ -245,10 +271,10 @@ def _ensure_analysis(controls: dict[str, object]) -> dict | None:
                 ),
             )
         except DataValidationError as exc:
-            st.error(f"Cannot apply MER to these returns: {exc}")
+            render_app_error(exc, prefix="Cannot apply MER to these returns")
             return None
-        except RuntimeError as exc:
-            st.error(f"Optimization Failed: {exc}")
+        except (PySharpeError, RuntimeError, ValueError) as exc:
+            render_app_error(exc, prefix="Optimization Failed")
             st.stop()
     cached["metrics_result"] = metrics_result
     st.session_state[_SS_ANALYSIS] = {
@@ -279,12 +305,42 @@ def _build_metadata_from_upload(tickers: tuple[str, ...]) -> pd.DataFrame:
 def _build_upload_state(uploaded_file) -> tuple[str, dict[str, object]]:
     """Build the session data state from an uploaded CSV price file."""
 
-    price_frame = pd.read_csv(uploaded_file, index_col=0, parse_dates=True)
+    try:
+        price_frame = pd.read_csv(uploaded_file, index_col=0, parse_dates=True)
+    except (
+        pd.errors.EmptyDataError,
+        pd.errors.ParserError,
+        ValueError,
+        UnicodeDecodeError,
+        OSError,
+    ) as exc:
+        render_app_error(
+            exc,
+            prefix="Failed to parse uploaded CSV",
+            suggestion="Ensure the uploaded file is a valid non-empty CSV with date index and numeric price columns.",
+        )
+        st.stop()
+        return ("", {})
+
     price_frame = price_frame.sort_index().dropna(how="all")
+    if price_frame.empty:
+        render_app_error(
+            "Uploaded file contains no valid data rows after removing blank entries.",
+            prefix="Empty Dataset",
+            suggestion="Upload a CSV file containing date-indexed historical prices for at least 2 tickers.",
+        )
+        st.stop()
+        return ("", {})
+
     tickers = tuple(str(col) for col in price_frame.columns)
     if not tickers:
-        st.warning("Uploaded file contains no ticker columns.")
+        render_app_error(
+            "Uploaded file contains no ticker columns.",
+            prefix="Missing Ticker Columns",
+            suggestion="Ensure your CSV has a header row with ticker symbols.",
+        )
         st.stop()
+        return ("", {})
     overlap = compute_overlapping_date_range(price_frame)
     portfolio_data = PortfolioData(
         tickers=tickers,
@@ -322,15 +378,19 @@ def _build_download_state(tickers: tuple[str, ...]) -> tuple[str, dict[str, obje
     with st.spinner(f"Downloading full price history for {', '.join(tickers)}..."):
         try:
             portfolio_data = load_prices(list(tickers), None, None)
-        except RuntimeError as exc:
-            st.error(str(exc))
+        except (RuntimeError, PySharpeError, ValueError, OSError) as exc:
+            render_app_error(exc, prefix="Price Download Failed")
             st.stop()
+            return ("", {})
     price_frame = portfolio_data.prices
     if price_frame.empty:
-        st.error(
-            "No valid price data retrieved. Please adjust the tickers and try again."
+        render_app_error(
+            "No valid price data retrieved. Please adjust the tickers and try again.",
+            prefix="Download Empty",
+            suggestion="Verify ticker symbols and exchange suffixes (e.g., VFV.TO for TSX) or check network access.",
         )
         st.stop()
+        return ("", {})
 
     overlap = compute_overlapping_date_range(price_frame)
     preview_end = overlap[1].date() if overlap else pd.Timestamp.today().date()
