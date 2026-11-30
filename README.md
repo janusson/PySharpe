@@ -76,7 +76,7 @@ The same discipline that guards the math guards the code:
 | **Dependency lock** | [uv](https://docs.astral.sh/uv/) manages the environment; `uv sync --locked` in CI means a build is bit-reproducible from `uv.lock`. |
 | **DuckDB write-through cache** | Price downloads are cached behind DuckDB; cache freshness and historical data vintages require separate verification. |
 | **CI gate** | Five parallel jobs — `lint + typecheck`, `tests` with a **75% coverage floor**, an **installed-wheel smoke** test, a **strict MkDocs build** (`--strict`: warnings are fatal), and a **gitleaks** secret scan. |
-| **Test suite** | **1,400+ tests**, all synthetic data with fixed seeds — zero network calls, zero nondeterminism. PyMC samplers are isolated with `pytest.MonkeyPatch` so CI passes even without a C toolchain. |
+| **Test suite** | **1,500+ tests**, all synthetic data with fixed seeds — zero network calls, zero nondeterminism. PyMC samplers are isolated with `pytest.MonkeyPatch` so CI passes even without a C toolchain. |
 | **Lookahead guardrails** | Synthetic prefix tests cover selected FX, dashboard and rebalance paths. FX excludes uncovered rows; fold separation alone does not prove causal evaluation. See the [temporal audit](docs/temporal_leakage.md) for remaining limitations. |
 | **Domain error contracts** | A dedicated exception hierarchy (`DataValidationError`, `DataIngestionError`, `ExecutionConfigError`) replaces raw stack traces with actionable messages. |
 | **Self-documenting** | MkDocs Material site built from docstrings (griffe-parsed, `--strict`-clean), plus `docs/TEST_MAP.md` and `docs/GOTCHAS.md` that accumulate every failure pattern. |
@@ -471,7 +471,7 @@ fwt_rrsp = engine.compute_fwt_drag(voo, "RRSP")  # 0.0 (treaty-protected)
 4. Document public APIs in docstrings — the strict docs build parses every one.
 
 ```bash
-# Run the full suite (1,400+ tests, no network calls)
+# Run the full suite (1,500+ tests, no network calls)
 uv run pytest
 ```
 
