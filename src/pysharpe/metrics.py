@@ -8,7 +8,7 @@ ity so they slot naturally into notebook or production workflows.
 
 from __future__ import annotations
 
-from typing import cast
+from typing import Literal, cast
 
 import numpy as np
 import pandas as pd
@@ -28,14 +28,20 @@ def _coerce_to_dataframe(data: PandasLike) -> tuple[pd.DataFrame, bool]:
     return data.copy(), False
 
 
-def _prep_numeric(frame: pd.DataFrame) -> pd.DataFrame:
+def _prep_numeric(
+    frame: pd.DataFrame, *, drop_all_na_rows: bool = True
+) -> pd.DataFrame:
     cleaned = frame.apply(pd.to_numeric, errors="coerce")
     if isinstance(cleaned, pd.Series):
         cleaned = cleaned.to_frame()
     cleaned = cast(pd.DataFrame, cleaned)
     cleaned.replace([np.inf, -np.inf], np.nan, inplace=True)
-    cleaned.dropna(how="all", inplace=True)
-    if cleaned.empty:
+    if drop_all_na_rows:
+        cleaned.dropna(how="all", inplace=True)
+        has_data = not cleaned.empty
+    else:
+        has_data = not cleaned.dropna(how="all").empty
+    if not has_data:
         raise ValueError(
             "Input must contain at least one finite observation per column."
         )
@@ -72,7 +78,9 @@ def compute_returns(
     """
 
     frame, was_series = _coerce_to_dataframe(prices)
-    numeric = _prep_numeric(frame)
+    # Preserve missing rows before differencing so NaN gaps are never bridged
+    # into synthetic multi-period returns.
+    numeric = _prep_numeric(frame, drop_all_na_rows=False)
 
     if method not in {"simple", "log"}:
         raise ValueError("method must be 'simple' or 'log'")
@@ -85,7 +93,7 @@ def compute_returns(
             pd.DataFrame(raw, index=numeric.index, columns=numeric.columns),
         )
     else:
-        returns = cast(pd.DataFrame, numeric.pct_change())
+        returns = cast(pd.DataFrame, numeric.pct_change(fill_method=None))
 
     returns.replace([np.inf, -np.inf], np.nan, inplace=True)
     if dropna:
@@ -229,29 +237,53 @@ def sharpe_ratio(
     *,
     risk_free_rate: float = 0.0,
     periods_per_year: int = 252,
+    return_method: Literal["arithmetic", "geometric"] = "arithmetic",
 ) -> float | pd.Series:
     """Calculate the annualised Sharpe ratio.
+
+    Defaults to ``return_method="arithmetic"``, using the annualised arithmetic
+    mean excess return ``(mean(R) - risk_free_rate / periods_per_year) *
+    periods_per_year`` divided by the annualised volatility from
+    :func:`annualize_volatility`, matching :func:`sortino_ratio`,
+    :func:`expected_return`, and the portfolio optimisers so a zero-mean return
+    stream has zero excess return at ``risk_free_rate=0``. Pass
+    ``return_method="geometric"`` to use the compound CAGR from
+    :func:`annualize_return` in the numerator instead.
 
     Args:
         returns: Periodic returns as decimal fractions.
         risk_free_rate: Annual risk-free rate expressed as a decimal.
         periods_per_year: Observation frequency of the input ``returns``.
+        return_method: Annualisation convention for the return numerator,
+            either ``"arithmetic"`` (default) or ``"geometric"``.
 
     Returns:
         Sharpe ratio of the supplied returns.
 
     Raises:
-        ValueError: If volatility is zero for any column.
+        ValueError: If ``return_method`` is invalid, ``periods_per_year`` is
+            not positive, fewer than two observations remain, or volatility is
+            zero for any column.
 
     Example:
         >>> import pandas as pd
         >>> from pysharpe import metrics
         >>> rets = pd.Series([0.01, 0.015, -0.005], dtype=float)
         >>> metrics.sharpe_ratio(rets, risk_free_rate=0.02, periods_per_year=252)  # doctest: +ELLIPSIS
-        -0.1...
+        10.04...
     """
 
-    annualised_return = annualize_return(returns, periods_per_year=periods_per_year)
+    if return_method not in {"arithmetic", "geometric"}:
+        raise ValueError(
+            f"Unsupported return_method '{return_method}'. "
+            "Expected 'arithmetic' or 'geometric'."
+        )
+
+    if return_method == "arithmetic":
+        annualised_return = expected_return(returns, periods_per_year=periods_per_year)
+    else:
+        annualised_return = annualize_return(returns, periods_per_year=periods_per_year)
+
     annualised_volatility = annualize_volatility(
         returns,
         periods_per_year=periods_per_year,
@@ -262,7 +294,7 @@ def sharpe_ratio(
             lambda value: np.isclose(value, 0.0)
         )
         if zero_mask.any():
-            problematic = ", ".join(annualised_volatility[zero_mask].index)  # type: ignore[union-attr]
+            problematic = ", ".join(map(str, annualised_volatility[zero_mask].index))  # type: ignore[union-attr]
             raise ValueError(
                 f"Volatility is zero; Sharpe ratio undefined for: {problematic}"
             )
@@ -335,41 +367,63 @@ def sortino_ratio(
 ) -> float | pd.Series:
     """Calculate the annualised Sortino ratio.
 
-    The Sortino ratio uses downside deviation (volatility of returns below a
-    target) in the denominator rather than total volatility, penalising only
-    harmful variability.
+    The Sortino ratio replaces total volatility with downside deviation: the
+    periodic lower partial moment of returns below the minimum acceptable
+    return (MAR).  **One** MAR governs both the numerator and the denominator:
+
+    ``MAR = target_return + risk_free_rate / periods_per_year``
+
+    ``Sortino = (mean(R) - MAR) * periods_per_year / (DD * sqrt(periods_per_year))``
+
+    where ``DD = sqrt(mean(min(R - MAR, 0)**2))``.  The numerator is therefore
+    the **arithmetic** mean excess return, annualised linearly: it is zero for
+    a zero-mean stream, whereas a geometric numerator would not be.  Geometric
+    compounding remains available from :func:`annualize_return` and
+    :func:`cagr` and is deliberately not mixed into an arithmetic ratio.
 
     Args:
         returns: Periodic returns expressed as decimal fractions.
-        risk_free_rate: Annual risk-free rate expressed as a decimal.
+        risk_free_rate: Annual risk-free rate expressed as a decimal. It is
+            converted to a per-period rate and added to ``target_return`` to
+            form the MAR.
         periods_per_year: Observation frequency of the input ``returns``.
-        target_return: Minimum acceptable return (MAR) expressed as a daily
-            decimal fraction. Defaults to zero.
+        target_return: Periodic MAR spread above the risk-free rate. Defaults
+            to zero, i.e. a hurdle equal to the periodic risk-free rate.
 
     Returns:
-        Sortino ratio of the supplied returns.
+        Annualised Sortino ratio as a float for Series input or a Series for
+        DataFrame input.
 
     Raises:
-        ValueError: If downside deviation is zero for any column.
+        ValueError: If ``periods_per_year`` is not positive, a column has
+            fewer than two finite observations, or downside deviation is zero
+            because no observation falls below the MAR.
 
     Example:
         >>> import pandas as pd
         >>> from pysharpe import metrics
         >>> rets = pd.Series([0.01, -0.02, 0.015], dtype=float)
         >>> metrics.sortino_ratio(rets, risk_free_rate=0.02, periods_per_year=252)  # doctest: +ELLIPSIS
-        ...
+        2.17...
     """
+    if periods_per_year <= 0:
+        raise ValueError("periods_per_year must be positive")
+
     frame, was_series = _coerce_to_dataframe(returns)
     numeric = _prep_numeric(frame)
 
-    annualised_return = annualize_return(returns, periods_per_year=periods_per_year)
+    counts = numeric.count()
+    if (counts < 2).any():
+        raise ValueError(
+            "Sortino ratio requires at least two finite observations per column."
+        )
 
-    # Daily risk-free rate for excess return in downside calculation.
-    daily_rf = risk_free_rate / periods_per_year
-    downside = numeric - (target_return + daily_rf)
-    downside = downside.clip(upper=0.0)
-    downside_sq = downside.pow(2)
-    downside_dev = np.sqrt(downside_sq.mean(skipna=True))
+    # One MAR for both the numerator and the downside deviation.
+    mar = target_return + risk_free_rate / periods_per_year
+
+    annualised_excess = (numeric.mean() - mar) * periods_per_year
+    downside = (numeric - mar).clip(upper=0.0)
+    downside_dev = np.sqrt(downside.pow(2).mean(skipna=True))
     annualised_downside = downside_dev * np.sqrt(periods_per_year)
 
     if isinstance(annualised_downside, pd.Series):
@@ -381,8 +435,7 @@ def sortino_ratio(
             raise ValueError(
                 f"Downside deviation is zero; Sortino ratio undefined for: {problematic}"
             )
-        excess = annualised_return - risk_free_rate
-        result = excess / annualised_downside
+        result = annualised_excess / annualised_downside
         if was_series:
             return float(result.iloc[0])
         return result
@@ -390,8 +443,7 @@ def sortino_ratio(
     if np.isclose(annualised_downside, 0.0):
         raise ValueError("Downside deviation is zero; Sortino ratio undefined.")
 
-    excess_return = annualised_return - risk_free_rate
-    return float(excess_return / annualised_downside)
+    return float(annualised_excess / annualised_downside)
 
 
 def calmar_ratio(value_series: pd.Series) -> float:
@@ -433,7 +485,9 @@ def tracking_error(
 ) -> float:
     """Calculate the annualised tracking error between two return series.
 
-    Tracking error is the standard deviation of the return differential.
+    Tracking error is the sample standard deviation of the return differential.
+    Inputs must have the same unique index in the same order. Non-finite
+    observations are excluded pairwise; at least two pairs must remain.
 
     Args:
         returns_a: Periodic returns of the first asset.
@@ -444,7 +498,8 @@ def tracking_error(
         Annualised tracking error as a float.
 
     Raises:
-        ValueError: If the two series have different lengths.
+        ValueError: If the inputs cannot be paired unambiguously, fewer than
+            two finite pairs remain, or the frequency is not positive.
 
     Example:
         >>> import pandas as pd
@@ -454,6 +509,9 @@ def tracking_error(
         >>> metrics.tracking_error(ra, rb, periods_per_year=252)  # doctest: +ELLIPSIS
         0.0...
     """
+    if periods_per_year <= 0:
+        raise ValueError("periods_per_year must be positive")
+
     a_frame, _ = _coerce_to_dataframe(returns_a)
     b_frame, _ = _coerce_to_dataframe(returns_b)
 
@@ -463,10 +521,19 @@ def tracking_error(
             f"got {len(a_frame)} vs {len(b_frame)}."
         )
 
-    a_numeric = _prep_numeric(a_frame)
-    b_numeric = _prep_numeric(b_frame)
+    if a_frame.shape[1] != 1 or b_frame.shape[1] != 1:
+        raise ValueError("Each return input must have exactly one column.")
+    if not a_frame.index.is_unique or not b_frame.index.is_unique:
+        raise ValueError("Return series indexes must be unique.")
+    if not a_frame.index.equals(b_frame.index):
+        raise ValueError("Return series must have the same index in the same order.")
+
+    a_numeric = _prep_numeric(a_frame, drop_all_na_rows=False)
+    b_numeric = _prep_numeric(b_frame, drop_all_na_rows=False)
 
     diff = a_numeric.iloc[:, 0] - b_numeric.iloc[:, 0]
+    if diff.count() < 2:
+        raise ValueError("Tracking error requires at least two finite return pairs.")
     return float(diff.std(ddof=1) * np.sqrt(periods_per_year))
 
 

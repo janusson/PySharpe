@@ -22,6 +22,17 @@ your change instead of the full suite every time.
 - `pysharpe.execution.brokerage`
 - `pysharpe.execution.rebalance`
 
+## `test_execution_rebalance.py`
+- `pysharpe.execution.rebalance` (artefact loaders, holdings parsing, account tax adjustment, single/multi-account plan building, rendering, `main()` exit codes)
+- `pysharpe.execution.allocator` (via end-to-end contribution allocation)
+
+## `test_rebalance_demo_example.py`
+- `examples/rebalance_demo/` inputs pinned to the hand-derived buy plan in its README
+- `pysharpe.execution.rebalance` single-account whole-share path and `cli.main(["rebalance", ...])` output
+
+## `test_portfolio_repository.py`
+- `pysharpe.data.portfolio` (ticker file parsing, repository refresh, by-name/by-path lookup)
+
 ## `test_metrics.py`
 - `pysharpe.metrics`
 
@@ -60,7 +71,7 @@ your change instead of the full suite every time.
 - `pysharpe.optimization.models`
 
 ## `test_fx_adjustment.py`
-- `pysharpe.data.fetcher`
+- `pysharpe.data.fetcher` (including unsorted FX prefix invariance)
 
 ## `test_data_fetcher_cache.py`
 - `pysharpe.data.fetcher`
@@ -77,7 +88,7 @@ your change instead of the full suite every time.
 ## `test_data_linkage.py`
 - `pysharpe.data.linkage`
 - `pysharpe.data.fetcher`
-- Stitched proxy-history coverage (merged from the former `test_data_linkage_stitched.py`)
+- Stitched proxy-history coverage, including FX direction and unsorted FX prefix invariance (merged from the former `test_data_linkage_stitched.py`)
 
 ## `test_cli.py`
 - `pysharpe.cli`
@@ -108,6 +119,7 @@ your change instead of the full suite every time.
 - `pysharpe.analysis.backtest_engine`
 - `pysharpe.optimization.base`
 - Missing-price (NaN) handling incl. fully-missing asset columns
+- Calendar rebalance prefix invariance and first-observed-close boundary timing
 
 ## `test_tactical_momentum.py`
 - `pysharpe.analysis.tactical_momentum` (momentum signals, portfolio simulation, CAD/FX handling, costs, benchmarks, JSON contract)
@@ -155,7 +167,13 @@ your change instead of the full suite every time.
 - `pysharpe.optimization.models`
 
 ## `test_app_helpers.py`
-- `app`
+- `app` (including chronological dashboard fill prefix invariance)
+
+## `test_app_analysis_cache.py`
+- `app` (analysis cache invalidation when selected price data changes)
+
+## `test_offline_example.py`
+- `demo.py` and `pysharpe.app.offline_example` (offline first-run flow and synthetic price comparison)
 
 ## `test_backtest_page.py`
 - `pysharpe.analysis.backtest_engine`
@@ -179,6 +197,23 @@ your change instead of the full suite every time.
 ## `test_sample_size.py`
 - `pysharpe.validation.sample_size`
 
+## `test_analysis_xray.py`
+- `pysharpe.analysis.xray` (identical exposure, concentration, currency
+  exposure, withholding and income drag in bps, explicit account typing,
+  unassessed assets, deterministic rendering)
+- `pysharpe.data.interop` (`HoldingsSnapshot` input)
+- `pysharpe.optimization.tax_location` (drag engine consumed read-only)
+
+## `test_interop.py`
+- `pysharpe.data.interop` (snapshot import, FX coverage, duplicate and
+  non-positive-row rejection, unknown cost basis, allocator/rebalance adapters)
+- `pysharpe.execution.cash_flow_rebalance` (`current_balances` contract)
+
+## `test_reference_example.py`
+- `examples/canadian_portfolio_reference.py` (end-to-end account, CAD/USD cash,
+  book-cost, and pooled tax-ACB reference example)
+- `pysharpe.guardrails.tax_compliance.ACBTracker` as consumed by the example
+
 ## Installed-wheel smoke check
 - `scripts/smoke_wheel.py` runs in CI from outside the checkout using a fresh
   wheel-only virtual environment. It imports all public package modules, resolves
@@ -197,24 +232,30 @@ your change instead of the full suite every time.
 | `analysis/backtest_engine.py` | `pytest tests/test_analysis_backtest_engine.py tests/test_analysis_transaction_costs.py` |
 | `analysis/categorization.py` | `pytest tests/test_categorization.py` |
 | `analysis/comparison.py` | `pytest tests/test_analysis_comparison.py` |
+| `analysis/xray.py` | `pytest tests/test_analysis_xray.py` |
 | `analysis/time_series.py` | `pytest tests/test_analysis_time_series.py` |
 | `analysis/tactical_momentum.py` | `pytest tests/test_tactical_momentum.py` |
 | `analysis/tactical_walk_forward.py` | `pytest tests/test_tactical_momentum.py` |
 | `analysis/tactical_momentum.py` trend rules | `pytest tests/test_tactical_extensions.py tests/test_tactical_momentum.py` |
 | `analysis/portfolio_overlap.py` | `pytest tests/test_tactical_extensions.py` |
-| `app.py`, `app/*.py` | `pytest tests/test_app_streamlit.py tests/test_app_helpers.py` |
+| `app.py`, `app/*.py`, `demo.py` | `pytest tests/test_app_streamlit.py tests/test_app_helpers.py tests/test_app_analysis_cache.py tests/test_offline_example.py` |
 | `cli.py` | `pytest tests/test_cli.py` |
 | `config.py` | `pytest tests/test_config.py tests/test_2d_allocation.py` |
 | `data/collation.py` | `pytest tests/test_collation.py` |
 | `data/fetcher.py` | `pytest tests/test_fetcher.py tests/test_fx_adjustment.py tests/test_data_fetcher_cache.py tests/test_collation.py` |
+| `data/interop.py` | `pytest tests/test_interop.py` |
 | `data/linkage.py` | `pytest tests/test_data_linkage.py` |
+| `data/portfolio.py` | `pytest tests/test_portfolio_repository.py` |
 | `data_collector.py` | `pytest tests/test_data_collector.py` |
 | `exceptions.py` | `pytest tests/test_optimization_base.py tests/test_covariance_shrinkage.py tests/test_black_litterman.py tests/test_optimization_hrp.py` |
-| `execution/allocator.py` | `pytest tests/test_2d_allocation.py` |
+| `execution/allocator.py` | `pytest tests/test_2d_allocation.py tests/test_rebalance_demo_example.py` |
 | `execution/brokerage.py` | `pytest tests/test_brokerage.py` |
 | `execution/cash_flow_rebalance.py` | `pytest tests/test_cash_flow_rebalance.py` |
-| `execution/rebalance.py` | `pytest tests/test_brokerage.py tests/test_tax_location.py` |
+| `execution/ledger.py` | `pytest tests/test_execution_ledger.py` |
+| `execution/rebalance.py` | `pytest tests/test_execution_rebalance.py tests/test_cli.py tests/test_brokerage.py tests/test_tax_location.py tests/test_rebalance_demo_example.py` |
+| `examples/rebalance_demo/*` | `pytest tests/test_rebalance_demo_example.py` and `python examples/rebalance_demo/check_example.py` |
 | `execution/tax_tracker.py` | `pytest tests/test_tax_tracker.py` |
+| `examples/canadian_portfolio_reference.py` | `pytest tests/test_reference_example.py` |
 | `guardrails/tax_compliance.py` | `pytest tests/test_tax_compliance.py` |
 | `logging_utils.py` | `pytest tests/test_config.py` |
 | `metrics.py` | `pytest tests/test_metrics.py tests/test_analysis_comparison.py` |

@@ -2,6 +2,41 @@
 
 ## Unreleased
 
+- **Portfolio X-ray.** `portfolio_xray` reports what a holdings snapshot implies
+  rather than what happened: identical exposure across accounts (using the same
+  map that drives superficial-loss compliance), concentration and effective
+  holdings, CAD/foreign currency exposure, and withholding/income tax drag in
+  basis points. Account types must be declared explicitly; tickers without
+  characteristics are reported as unassessed rather than assumed tax-free. See
+  `docs/xray.md`.
+
+- **Ticker normalisation for exports.** `normalise_ticker` converts market-code
+  labels (`VFV.TSE` → `VFV.TO`, `VOO.NYSE` → `VOO`, `VFV | TSE` → `VFV.TO`),
+  and `read_holdings_snapshot(..., ticker_transform=normalise_ticker)` applies
+  it during import. Unrecognised codes and share classes are left untouched;
+  renames are logged and duplicate detection runs on the normalised
+  identifiers. See `docs/interop.md`.
+
+- **Vendor-neutral holdings import.** `pysharpe.data.interop` reads a
+  point-in-time holdings snapshot from any CSV export, either through a
+  canonical column mapping or by header inference (`infer_column_mapping`),
+  enforces explicit FX coverage and duplicate/non-positive-row rejection,
+  skips report group/subtotal rows instead of importing them, keeps a blank
+  cost basis unknown instead of zero, and adapts the snapshot to the allocator
+  (`current_balances`) and rebalance (`holdings_frame`) schemas. PySharpe
+  remains an analytics layer, not a book of record: no transaction histories,
+  dividends, or corporate actions are reconstructed. See `docs/interop.md`.
+
+- **Sortino ratio uses one minimum acceptable return.** `sortino_ratio` now
+  takes `target_return + risk_free_rate / periods_per_year` as the single MAR
+  for both legs and reports its numerator as the arithmetic mean excess return
+  instead of a geometric annualised return. A zero-mean return stream now
+  returns exactly zero (it previously returned roughly `-0.1` for
+  `[0.1, -0.1]` with `periods_per_year=2`). Fewer than two finite observations
+  now raise `ValueError`. `target_return` remains a periodic MAR spread above
+  the risk-free rate, as before. Geometric compounding stays available via
+  `annualize_return` and `cagr`.
+
 - Add a standalone, long-only cross-asset momentum research slice with explicit
   adjusted total-return and executable-price inputs, backward-only CAD FX,
   monthly signals, trading-cost simulation, VFV/cash comparisons, risk metrics,

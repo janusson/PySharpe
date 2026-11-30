@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
-from typing import cast
+from typing import Literal, cast
 
 import pandas as pd
 import streamlit as st
@@ -111,12 +111,24 @@ def render_metrics_table(metrics_result, portfolios=None):
     return _charts.render_metrics_table(metrics_result, portfolios=portfolios)
 
 
-def render_dca_projection(months: int, initial: float, monthly: float, rate: float):
+def render_dca_projection(
+    months: int,
+    initial: float,
+    monthly: float,
+    rate: float,
+    deposit_timing: Literal["end", "start"] = "end",
+):
     """Render the DCA projection while honouring patched Streamlit hooks."""
 
     _dca.st = st
     _dca.simulate_dca = simulate_dca
-    return _render_dca_projection(months, initial, monthly, rate)
+    return _render_dca_projection(
+        months,
+        initial,
+        monthly,
+        rate,
+        deposit_timing=deposit_timing,
+    )
 
 
 def _sync_chart_stub() -> None:
@@ -190,6 +202,14 @@ def _get_cached_analysis(controls: dict[str, object]) -> dict | None:
     entry = st.session_state.get(_SS_ANALYSIS)
     if entry is None or entry.get("sig") != _analysis_signature(controls):
         return None
+    prices = controls.get("price_data")
+    cached_prices = entry.get("price_data")
+    if not isinstance(prices, pd.DataFrame) or not isinstance(
+        cached_prices, pd.DataFrame
+    ):
+        return None
+    if not cached_prices.equals(prices):
+        return None
     return cast(dict, entry["results"])
 
 
@@ -205,6 +225,7 @@ def _ensure_analysis(controls: dict[str, object]) -> dict | None:
     if cached is not None:
         return cached
 
+    price_snapshot = price_data.copy(deep=True)
     try:
         metrics_result = compute_metrics(price_data)
     except ValueError as exc:
@@ -232,6 +253,7 @@ def _ensure_analysis(controls: dict[str, object]) -> dict | None:
     cached["metrics_result"] = metrics_result
     st.session_state[_SS_ANALYSIS] = {
         "sig": _analysis_signature(controls),
+        "price_data": price_snapshot,
         "results": cached,
     }
     return cached

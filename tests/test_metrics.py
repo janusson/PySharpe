@@ -10,6 +10,9 @@
 
 from __future__ import annotations
 
+from math import isfinite, log
+from statistics import stdev
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -54,6 +57,158 @@ def test_compute_returns_validates_method(sample_price_series):
         compute_returns(sample_price_series, method="bogus")
 
 
+def _adjacent_return_reference(prices: pd.Series, method: str) -> pd.Series:
+    """Scalar oracle using only adjacent original observations, with no filling."""
+    values = [np.nan]
+    for previous, current in zip(prices.iloc[:-1], prices.iloc[1:], strict=True):
+        if not (isfinite(previous) and isfinite(current)):
+            values.append(np.nan)
+        elif method == "simple":
+            values.append(current / previous - 1.0)
+        else:
+            values.append(log(current / previous))
+    return pd.Series(values, index=prices.index, name=prices.name)
+
+
+@pytest.mark.parametrize("method", ["simple", "log"])
+@pytest.mark.parametrize("dropna", [False, True])
+@pytest.mark.parametrize("as_frame", [False, True])
+def test_compute_returns_preserves_price_gaps(method, dropna, as_frame):
+    prices = pd.Series(
+        [np.nan, 100.0, np.nan, np.nan, 110.0, 99.0, 108.9, np.nan],
+        index=pd.date_range("2024-01-01", periods=8, freq="B"),
+        name="VFV.TO",
+    )
+    original = prices.copy()
+    expected = _adjacent_return_reference(prices, method)
+    if dropna:
+        expected = expected.dropna()
+
+    actual = compute_returns(
+        prices.to_frame() if as_frame else prices, method=method, dropna=dropna
+    )
+
+    if as_frame:
+        pd.testing.assert_frame_equal(actual, expected.to_frame())
+    else:
+        pd.testing.assert_series_equal(actual, expected)
+    pd.testing.assert_series_equal(prices, original)
+
+
+@pytest.mark.parametrize("method", ["simple", "log"])
+def test_compute_returns_is_independent_of_other_assets(method):
+    prices = pd.Series(
+        [100.0, np.nan, 110.0, 99.0, 108.9],
+        index=pd.date_range("2024-01-01", periods=5, freq="B"),
+        name="VFV.TO",
+    )
+    expected = _adjacent_return_reference(prices, method)
+    joint = prices.to_frame().assign(**{"VCN.TO": 100.0})
+
+    alone = compute_returns(prices, method=method, dropna=False)
+    together = compute_returns(joint, method=method, dropna=False)
+
+    pd.testing.assert_series_equal(together["VFV.TO"], expected)
+    pd.testing.assert_series_equal(alone, expected)
+
+
+@pytest.mark.parametrize("method", ["simple", "log"])
+@pytest.mark.parametrize("dropna", [False, True])
+@pytest.mark.parametrize("duplicate_index", [False, True])
+def test_compute_returns_sparse_frame_matches_reference(
+    method, dropna, duplicate_index
+):
+    rng = np.random.default_rng(20261017)
+    values = 100.0 * np.exp(np.cumsum(rng.normal(0.001, 0.02, (32, 4)), axis=0))
+    values[rng.random(values.shape) < 0.25] = np.nan
+    values[[5, 17], :] = np.nan  # Include whole-frame gaps among partial gaps.
+    dates = pd.date_range("2024-01-01", periods=32, freq="B")
+    if duplicate_index:
+        dates = dates[:16].repeat(2)
+    prices = pd.DataFrame(
+        values, index=dates, columns=["VFV.TO", "VCN.TO", "VIU.TO", "VEE.TO"]
+    )
+    original = prices.copy(deep=True)
+    expected = pd.concat(
+        [_adjacent_return_reference(prices[column], method) for column in prices],
+        axis=1,
+    )
+    if dropna:
+        expected = expected.dropna(how="all")
+
+    actual = compute_returns(prices, method=method, dropna=dropna)
+
+    pd.testing.assert_frame_equal(actual, expected)
+    pd.testing.assert_frame_equal(prices, original)
+
+
+@pytest.mark.parametrize("method", ["simple", "log"])
+@pytest.mark.parametrize("missing", [np.nan, np.inf, -np.inf, "invalid"])
+def test_compute_returns_treats_invalid_prices_as_gaps(method, missing):
+    prices = pd.Series([100.0, missing, 110.0, 121.0], name="VFV.TO")
+    finite_reference = pd.Series([100.0, np.nan, 110.0, 121.0], name="VFV.TO")
+
+    actual = compute_returns(prices, method=method, dropna=False)
+
+    pd.testing.assert_series_equal(
+        actual, _adjacent_return_reference(finite_reference, method)
+    )
+
+
+@pytest.mark.parametrize("method", ["simple", "log"])
+def test_compute_returns_without_adjacent_coverage_is_empty(method):
+    prices = pd.Series([100.0, np.nan, 121.0], name="VFV.TO")
+
+    actual = compute_returns(prices, method=method)
+
+    pd.testing.assert_series_equal(actual, prices.iloc[:0])
+
+
+@pytest.mark.parametrize("method", ["simple", "log"])
+def test_compute_returns_rejects_fully_missing_input(method):
+    with pytest.raises(ValueError, match="at least one finite observation"):
+        compute_returns(pd.Series([np.nan, np.nan]), method=method, dropna=False)
+
+
+def test_realized_volatility_preserves_gaps_and_recovers_after_coverage():
+    prices = pd.Series(
+        [100.0, 101.0, np.nan, 102.0, 104.0, 103.0],
+        index=pd.date_range("2024-01-01", periods=6, freq="B"),
+        name="VFV.TO",
+    )
+    # The final two log returns are the first complete two-period window
+    # following the gap. No rolling window may bridge the missing observation.
+    final_volatility = stdev([log(104.0 / 102.0), log(103.0 / 104.0)]) * np.sqrt(252)
+    expected = pd.Series(
+        [np.nan] * 5 + [final_volatility], index=prices.index, name=prices.name
+    )
+
+    actual = compute_realized_volatility(prices, window=2)
+
+    pd.testing.assert_series_equal(actual, expected)
+
+
+def test_compute_returns_missing_endpoint_does_not_fabricate_zero():
+    """Missing price observations must yield NaN returns, never fabricated 0.0."""
+    prices = pd.Series([100.0, np.nan, 110.0], dtype=float)
+    simple = compute_returns(prices, method="simple", dropna=False)
+    log_ret = compute_returns(prices, method="log", dropna=False)
+
+    assert simple.isna().all()
+    assert log_ret.isna().all()
+
+
+def test_compute_returns_prefix_invariant_on_gaps():
+    """Appending future prices must not change earlier return values across gaps."""
+    short = pd.Series([100.0, 105.0, np.nan, 110.0], dtype=float)
+    extended = pd.Series([100.0, 105.0, np.nan, 110.0, 115.0], dtype=float)
+
+    pd.testing.assert_series_equal(
+        compute_returns(short, method="simple", dropna=False),
+        compute_returns(extended, method="simple", dropna=False).iloc[: len(short)],
+    )
+
+
 def test_annualize_return_series(sample_price_series):
     returns = compute_returns(sample_price_series)
     result = annualize_return(returns, periods_per_year=252)
@@ -83,15 +238,62 @@ def test_expected_return_matches_mean(sample_price_frame):
 def test_sharpe_ratio_handles_risk_free_rate(sample_price_series):
     returns = compute_returns(sample_price_series)
     sharpe = sharpe_ratio(returns, risk_free_rate=0.02, periods_per_year=252)
-    ann_return = annualize_return(returns, periods_per_year=252)
+    ann_return = expected_return(returns, periods_per_year=252)
     ann_vol = annualize_volatility(returns, periods_per_year=252)
     expected = (ann_return - 0.02) / ann_vol
     assert pytest.approx(expected, rel=1e-9) == sharpe
+
+    geo_sharpe = sharpe_ratio(
+        returns,
+        risk_free_rate=0.02,
+        periods_per_year=252,
+        return_method="geometric",
+    )
+    geo_return = annualize_return(returns, periods_per_year=252)
+    assert pytest.approx((geo_return - 0.02) / ann_vol, rel=1e-9) == geo_sharpe
+
+
+def test_sharpe_ratio_zero_mean_symmetric_is_zero():
+    """Arithmetic default gives exact zero Sharpe for a zero-mean symmetric stream."""
+    returns = pd.Series([0.1, -0.1])
+    assert sharpe_ratio(
+        returns, risk_free_rate=0.0, periods_per_year=2
+    ) == pytest.approx(0.0, abs=1e-12)
+    assert (
+        sharpe_ratio(
+            returns,
+            risk_free_rate=0.0,
+            periods_per_year=2,
+            return_method="geometric",
+        )
+        < 0.0
+    )
+
+
+def test_sharpe_ratio_dataframe_and_invalid_method():
+    returns = pd.DataFrame(
+        {"A": [0.02, 0.0, 0.01, -0.01], "B": [0.01, 0.02, -0.01, 0.0]}
+    )
+    result = sharpe_ratio(returns, risk_free_rate=0.02, periods_per_year=12)
+    assert isinstance(result, pd.Series)
+    for col in returns.columns:
+        assert result[col] == pytest.approx(
+            sharpe_ratio(returns[col], risk_free_rate=0.02, periods_per_year=12)
+        )
+
+    with pytest.raises(ValueError, match="Unsupported return_method"):
+        sharpe_ratio(returns, return_method="cagr")  # type: ignore[arg-type]
 
 
 def test_sharpe_ratio_raises_when_vol_zero():
     returns = pd.Series([0.0, 0.0, 0.0])
     with pytest.raises(ValueError):
+        sharpe_ratio(returns)
+
+
+def test_sharpe_ratio_zero_vol_handles_non_string_column_names():
+    returns = pd.DataFrame({0: [0.01, -0.02, 0.03], 1: [0.0, 0.0, 0.0]})
+    with pytest.raises(ValueError, match="1"):
         sharpe_ratio(returns)
 
 
@@ -303,15 +505,15 @@ def test_sortino_ratio_vs_sharpe_for_symmetric_returns():
 
 
 def test_sortino_ratio_larger_than_sharpe_for_asymmetric_upside():
-    """Sortino > Sharpe when upside volatility dominates."""
+    """Sortino > Sharpe when upside volatility dominates downside."""
     rng = np.random.default_rng(42)
-    # Positive skew: large upside spikes, small downside moves
-    base = rng.normal(0.0005, 0.01, 252)
-    upside_spikes = np.maximum(0, rng.exponential(0.02, 252))
+    base = rng.normal(0.0002, 0.02, 120)
+    # Rare, large upside moves: positive skew with a small mean.
+    upside_spikes = np.where(rng.random(120) < 0.10, 0.04, 0.0)
     returns = pd.Series(base + upside_spikes)
 
-    shp = sharpe_ratio(returns, risk_free_rate=0.0, periods_per_year=252)
-    srt = sortino_ratio(returns, risk_free_rate=0.0, periods_per_year=252)
+    shp = sharpe_ratio(returns, risk_free_rate=0.0, periods_per_year=12)
+    srt = sortino_ratio(returns, risk_free_rate=0.0, periods_per_year=12)
 
     assert srt > shp, (
         f"Sortino ({srt:.4f}) should exceed Sharpe ({shp:.4f}) with asymmetric upside"
@@ -358,6 +560,129 @@ def test_sortino_ratio_raises_on_zero_vol_specific_column():
     )
     with pytest.raises(ValueError, match="Downside deviation is zero"):
         sortino_ratio(returns, target_return=-1.0, periods_per_year=252)
+
+
+# -- Known-answer tests for the Sortino definition ---------------------------
+
+
+def test_sortino_ratio_zero_mean_symmetric_is_zero():
+    """A zero-mean stream has zero excess return over a zero MAR.
+
+    Regression for the geometric numerator, which returned -0.1 here.
+    """
+    returns = pd.Series([0.1, -0.1])
+    result = sortino_ratio(returns, periods_per_year=2)
+    assert result == pytest.approx(0.0, abs=1e-12)
+
+
+def test_sortino_ratio_matches_downside_moment_definition():
+    """Numerator and denominator use one MAR, independently recomputed."""
+    rng = np.random.default_rng(11)
+    values = rng.normal(0.0004, 0.012, 60)
+    returns = pd.Series(values)
+
+    risk_free_rate = 0.03
+    target_return = 0.0002
+    periods_per_year = 12
+    mar = target_return + risk_free_rate / periods_per_year
+
+    expected_excess = (values.mean() - mar) * periods_per_year
+    expected_downside = np.sqrt(np.mean(np.minimum(values - mar, 0.0) ** 2))
+    expected = expected_excess / (expected_downside * np.sqrt(periods_per_year))
+
+    result = sortino_ratio(
+        returns,
+        risk_free_rate=risk_free_rate,
+        periods_per_year=periods_per_year,
+        target_return=target_return,
+    )
+    assert result == pytest.approx(expected)
+
+
+def test_sortino_ratio_hand_computed_known_answer():
+    """Hand-computed value: (mean - MAR)/DD * sqrt(p) with MAR = 0.
+
+    Returns [0.02, -0.01, 0.03], periods_per_year=1:
+    mean = 0.04/3, DD = sqrt(0.01**2/3) = 0.01/sqrt(3), so the ratio is
+    (0.04/3) / (0.01/sqrt(3)) = 4/sqrt(3) * sqrt(1).
+    """
+    returns = pd.Series([0.02, -0.01, 0.03])
+    result = sortino_ratio(returns, periods_per_year=1)
+    assert result == pytest.approx(4 / np.sqrt(3))
+
+
+def test_sortino_ratio_annualises_by_sqrt_frequency():
+    """The same periodic ratio scales with sqrt(periods_per_year)."""
+    returns = pd.Series([0.02, -0.01, 0.03])
+    monthly = sortino_ratio(returns, periods_per_year=12)
+    daily = sortino_ratio(returns, periods_per_year=252)
+    assert monthly / daily == pytest.approx(np.sqrt(12 / 252))
+    assert monthly == pytest.approx(8.0)
+
+
+def test_sortino_ratio_nonzero_mar_shifts_numerator_and_denominator():
+    """A MAR above every return drives both legs of the ratio.
+
+    Returns [0.01, 0.03], MAR 0.02, periods_per_year=1:
+    mean equals the MAR so the excess return is zero.
+    """
+    returns = pd.Series([0.01, 0.03])
+    assert sortino_ratio(returns, target_return=0.02, periods_per_year=1) == (
+        pytest.approx(0.0)
+    )
+
+    # Returns [0.04, 0.00], MAR 0.01: excess = 0.01, DD = sqrt(0.01**2/2).
+    returns = pd.Series([0.04, 0.00])
+    result = sortino_ratio(returns, target_return=0.01, periods_per_year=1)
+    expected = 0.01 / np.sqrt(0.01**2 / 2)
+    assert result == pytest.approx(expected)
+    assert result == pytest.approx(np.sqrt(2))
+
+
+def test_sortino_ratio_converts_risk_free_rate_to_periodic_mar():
+    """A 2% annual rate over two periods is a 1% periodic MAR.
+
+    Returns [0.10, -0.10] with MAR 0.01: excess = -0.01, downside values
+    [0, -0.11], so DD = 0.11/sqrt(2) and the ratio is -2/11 * sqrt(2)... i.e.
+    (-0.01 / (0.11/sqrt(2))) * sqrt(2) = -2/11.
+    """
+    returns = pd.Series([0.10, -0.10])
+    result = sortino_ratio(returns, risk_free_rate=0.02, periods_per_year=2)
+    assert result == pytest.approx(-2 / 11)
+
+
+def test_sortino_ratio_ignores_missing_observations_consistently():
+    """NaN rows are skipped by both the mean and the downside moment."""
+    with_nan = pd.Series([0.02, np.nan, -0.01, 0.03])
+    without_nan = pd.Series([0.02, -0.01, 0.03])
+    assert sortino_ratio(with_nan, periods_per_year=1) == pytest.approx(
+        sortino_ratio(without_nan, periods_per_year=1)
+    )
+
+
+def test_sortino_ratio_dataframe_matches_series():
+    """Per-column results equal the Series results."""
+    series_a = pd.Series([0.02, -0.01, 0.03, -0.005])
+    series_b = pd.Series([-0.01, 0.005, 0.02, 0.01])
+    frame = pd.DataFrame({"A": series_a, "B": series_b})
+
+    result = sortino_ratio(frame, periods_per_year=252)
+    assert isinstance(result, pd.Series)
+    assert result["A"] == pytest.approx(sortino_ratio(series_a, periods_per_year=252))
+    assert result["B"] == pytest.approx(sortino_ratio(series_b, periods_per_year=252))
+
+
+def test_sortino_ratio_requires_two_observations():
+    """A single observation cannot define a downside deviation."""
+    with pytest.raises(ValueError, match="at least two finite observations"):
+        sortino_ratio(pd.Series([-0.02]), periods_per_year=252)
+
+
+def test_sortino_ratio_insufficient_column_reports_error():
+    """A DataFrame column with one observation fails explicitly."""
+    frame = pd.DataFrame({"A": [0.01, -0.02, 0.03], "B": [-0.01, np.nan, np.nan]})
+    with pytest.raises(ValueError, match="at least two finite observations"):
+        sortino_ratio(frame, periods_per_year=252)
 
 
 # ---------------------------------------------------------------------------
@@ -538,3 +863,47 @@ def test_max_drawdown_duration_returns_int():
     series = pd.Series([100, 90, 100])
     result = max_drawdown_duration(series)
     assert isinstance(result, int)
+
+
+def test_tracking_error_rejects_different_dates_with_same_length():
+    dates = pd.date_range("2024-01-01", periods=3)
+    asset = pd.Series([0.01, 0.02, 0.03], index=dates)
+    benchmark = pd.Series([0.0, 0.0, 0.01], index=dates + pd.Timedelta(days=1))
+    with pytest.raises(ValueError, match="index"):
+        tracking_error(asset, benchmark)
+
+
+def test_tracking_error_rejects_duplicate_dates():
+    dates = pd.to_datetime(["2024-01-01", "2024-01-01", "2024-01-02"])
+    returns = pd.Series([0.01, 0.02, 0.03], index=dates)
+    with pytest.raises(ValueError, match="unique"):
+        tracking_error(returns, returns)
+
+
+def test_tracking_error_rejects_multi_column_input():
+    returns = pd.DataFrame({"A": [0.01, 0.02], "B": [0.03, 0.04]})
+    with pytest.raises(ValueError, match="one column"):
+        tracking_error(returns, returns)
+
+
+def test_tracking_error_requires_two_finite_pairs():
+    asset = pd.Series([0.01, float("nan"), 0.03])
+    benchmark = pd.Series([0.0, 0.01, float("nan")])
+    with pytest.raises(ValueError, match="two"):
+        tracking_error(asset, benchmark)
+
+
+def test_tracking_error_uses_only_finite_date_pairs():
+    asset = pd.Series([0.01, float("nan"), 0.05, 0.02])
+    benchmark = pd.Series([0.0, 0.04, 0.02, float("inf")])
+    # Active returns 0.01 and 0.03 have sample standard deviation sqrt(0.0002).
+    assert tracking_error(asset, benchmark, periods_per_year=1) == pytest.approx(
+        0.01414213562373095
+    )
+
+
+@pytest.mark.parametrize("frequency", [0, -1])
+def test_tracking_error_rejects_nonpositive_frequency(frequency):
+    returns = pd.Series([0.01, 0.02])
+    with pytest.raises(ValueError, match="periods_per_year"):
+        tracking_error(returns, returns, periods_per_year=frequency)

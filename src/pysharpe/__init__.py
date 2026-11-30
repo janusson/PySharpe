@@ -68,6 +68,16 @@ _EXPORT_MAP: dict[str, tuple[str, str]] = {
     "DataIngestionError": ("pysharpe.exceptions", "DataIngestionError"),
     "DataValidationError": ("pysharpe.exceptions", "DataValidationError"),
     "ExecutionConfigError": ("pysharpe.exceptions", "ExecutionConfigError"),
+    # Holdings interop (vendor-neutral snapshot import)
+    "HoldingsSnapshot": ("pysharpe.data.interop", "HoldingsSnapshot"),
+    "Position": ("pysharpe.data.interop", "Position"),
+    "infer_column_mapping": ("pysharpe.data.interop", "infer_column_mapping"),
+    "normalise_ticker": ("pysharpe.data.interop", "normalise_ticker"),
+    "read_holdings_snapshot": ("pysharpe.data.interop", "read_holdings_snapshot"),
+    # Portfolio X-ray
+    "XrayFlag": ("pysharpe.analysis.xray", "XrayFlag"),
+    "XrayReport": ("pysharpe.analysis.xray", "XrayReport"),
+    "portfolio_xray": ("pysharpe.analysis.xray", "portfolio_xray"),
     # Configuration
     "AccountType": ("pysharpe.config", "AccountType"),
     "AssetTaxProfile": ("pysharpe.config", "AssetTaxProfile"),
@@ -199,6 +209,21 @@ _EXPORT_MAP: dict[str, tuple[str, str]] = {
         "pysharpe.execution.cash_flow_rebalance",
         "evaluate_taxable_rebalance",
     ),
+    # Execution / multi-currency ledger & reconciliation
+    "Account": ("pysharpe.execution.ledger", "Account"),
+    "AccountValuationSummary": (
+        "pysharpe.execution.ledger",
+        "AccountValuationSummary",
+    ),
+    "CashBalanceSummary": ("pysharpe.execution.ledger", "CashBalanceSummary"),
+    "Currency": ("pysharpe.execution.ledger", "Currency"),
+    "HoldingValuation": ("pysharpe.execution.ledger", "HoldingValuation"),
+    "MarketSnapshot": ("pysharpe.execution.ledger", "MarketSnapshot"),
+    "PortfolioLedger": ("pysharpe.execution.ledger", "PortfolioLedger"),
+    "PositionState": ("pysharpe.execution.ledger", "PositionState"),
+    "ReconciliationReport": ("pysharpe.execution.ledger", "ReconciliationReport"),
+    "Transaction": ("pysharpe.execution.ledger", "Transaction"),
+    "TransactionKind": ("pysharpe.execution.ledger", "TransactionKind"),
     # Tax tracker / ACB
     "ACBPosition": ("pysharpe.execution.tax_tracker", "ACBPosition"),
     "ACBTracker": ("pysharpe.execution.tax_tracker", "ACBTracker"),
@@ -444,6 +469,11 @@ if TYPE_CHECKING:  # pragma: no cover - import for static analysis only
         run_walk_forward_momentum,
         run_walk_forward_strategy,
     )
+    from pysharpe.analysis.xray import (  # noqa: F401
+        XrayFlag,
+        XrayReport,
+        portfolio_xray,
+    )
     from pysharpe.config import (  # noqa: F401
         AccountType,
         AssetTaxProfile,
@@ -452,6 +482,13 @@ if TYPE_CHECKING:  # pragma: no cover - import for static analysis only
         calculate_withholding_tax_rate,
         get_ticker_metadata,
         load_execution_config,
+    )
+    from pysharpe.data.interop import (  # noqa: F401
+        HoldingsSnapshot,
+        Position,
+        infer_column_mapping,
+        normalise_ticker,
+        read_holdings_snapshot,
     )
     from pysharpe.data_collector import (  # noqa: F401
         PortfolioTickerReader,
@@ -485,6 +522,19 @@ if TYPE_CHECKING:  # pragma: no cover - import for static analysis only
         RebalanceConfig,
         allocate_contribution_cash_flow,
         evaluate_taxable_rebalance,
+    )
+    from pysharpe.execution.ledger import (  # noqa: F401
+        Account,
+        AccountValuationSummary,
+        CashBalanceSummary,
+        Currency,
+        HoldingValuation,
+        MarketSnapshot,
+        PortfolioLedger,
+        PositionState,
+        ReconciliationReport,
+        Transaction,
+        TransactionKind,
     )
     from pysharpe.execution.rebalance import (  # noqa: F401
         RebalancePlan,

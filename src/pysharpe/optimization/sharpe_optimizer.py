@@ -130,7 +130,7 @@ class SharpeOptimizer:
         if not self.assets:
             raise ValueError("No assets found in the prices DataFrame.")
 
-        self.returns = self.prices.pct_change().dropna()
+        self.returns = self.prices.pct_change(fill_method=None).dropna()
         if self.returns.empty:
             raise ValueError(
                 "Insufficient data to calculate returns after dropping NaNs."
@@ -258,7 +258,9 @@ class SharpeOptimizer:
                         return_basis=self.return_basis,
                     )
                 else:
-                    net[i, j] = observed_return - self._mer_deduction(ticker)
+                    raise DataValidationError(
+                        f"Missing tax characteristics for {ticker}"
+                    )
         return net
 
     @staticmethod

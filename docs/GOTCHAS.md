@@ -1,5 +1,224 @@
 # Gotchas
 
+### 2026 — Carried walk-forward transitions must solve self-financing post-fee turnover
+
+- Symptom: `HistoricalBacktester(..., initial_shares=...)` broke dollar
+  conservation (`final_equity + paid_costs != pre_trade_value`) whenever fees
+  forced additional sales or flipped an unchanged asset across the `$1e-4`
+  order threshold.
+- Root cause: computing transition turnover against `pre_trade_value * target`
+  ignores that fees shrink ending equity and therefore change every target
+  dollar position (and potentially the number of orders above `$1e-4`).
+- Fix: `HistoricalBacktester._carried_starting_capital` enumerates the exact
+  piecewise-linear intervals over sign changes and `$1e-4` thresholds, checks
+  feasibility (`equity + fees == pre_trade_value`), and raises `RuntimeError` if
+  fixed fees render an exact-target transition infeasible.
+- Regression tests: `tests/test_analysis_transaction_costs.py`
+  (`test_carried_transition_*`) and `tests/test_analysis_backtest_engine.py`
+  (`test_walk_forward_charges_only_actual_transition_trades`).
+
+### 2026 — Circular import between `execution.ledger` and `guardrails.tax_compliance`
+
+- Symptom: importing `pysharpe.guardrails.tax_compliance` in a fresh Python
+  process raised `ImportError: cannot import name 'ACBTracker' from partially
+  initialized module 'pysharpe.guardrails.tax_compliance'`.
+- Root cause: `guardrails.tax_compliance` imports `ACBPosition` from
+  `execution.tax_tracker`, which evaluates `execution/__init__.py` ->
+  `execution.ledger` -> back to `guardrails.tax_compliance.ACBTracker`.
+- Fix: `execution.ledger` imports `guardrails.tax_compliance.ACBTracker` only
+  under `TYPE_CHECKING` and inside `_new_non_reg_acb_tracker()`.
+- Regression test: `tests/test_tax_compliance.py::test_importing_guardrails_before_execution_does_not_cycle`.
+
+### 2026 — `PySharpeError` escaped the rebalance script entry point
+
+- Symptom: running `uv run scripts/rebalance.py --portfolio nope` printed a raw
+  traceback instead of a one-line `Error: ...` message with exit code 1.
+- Root cause: `execution/rebalance.py::main()` caught only
+  `(FileNotFoundError, OSError, ValueError)`, but every PySharpe domain error
+  (`DataValidationError`, `ExecutionConfigError`, `DataIngestionError`)
+  subclasses `PySharpeError(Exception)` — **not** `ValueError`.  `cli.py` already
+  caught `PySharpeError`; the script path did not.
+- Fix: add `PySharpeError` to both `except` tuples in `main()`.
+- Guardrail: any new CLI/script entry point must catch `PySharpeError`
+  alongside `OSError`/`ValueError`;
+  `grep -rn "except (" scripts src/pysharpe/cli.py` should show no
+  `ValueError`-only handler around pipeline calls.
+- Regression tests: `tests/test_execution_rebalance.py`
+  (`test_main_returns_error_when_artifacts_are_missing`,
+  `test_main_returns_error_for_domain_validation_failure`).
+
+### 2026 — Blank account labels divided the multi-account cash split by zero
+
+- Symptom: `ZeroDivisionError: division by zero` from `build_rebalance_plan`
+  when the holdings CSV carried an `account` column whose values were blank
+  (for example trailing-comma rows).
+- Root cause: `pandas.Series.unique()` on `["", "", ""]` yields one entry (the
+  empty string), so the label set looked non-empty and the empty label was
+  treated as a real account before the split arithmetic ran.  Blank labels are
+  not accounts.
+- Fix: `_load_holdings_frame` strips and validates account labels right after
+  detecting the `account` column, raising `DataValidationError` that names the
+  offending tickers instead of silently dropping them.
+- Guardrail: never rely on `unique()` to prove that a label column is
+  populated — validate for blank/NaN labels before grouping or dividing by
+  `len(unique)`.
+- Regression tests: `tests/test_execution_rebalance.py`
+  (`test_load_holdings_frame_rejects_blank_account_labels`,
+  `test_build_rebalance_plan_rejects_blank_accounts_end_to_end`).
+
+### 2026 — Single-column portfolio CSV headers became phantom tickers
+
+- Symptom: a portfolio file containing only `ticker` on the first line and
+  symbols below produced a portfolio whose first symbol was literally
+  `"ticker"`, which then failed price download and skewed weights.
+- Root cause: `data/portfolio.py::read_tickers` only looked for a known
+  `ticker`/`symbol`/`name` header inside the comma-delimited branch.  A
+  one-column file has no comma, so it fell through to the newline-delimited
+  branch where every line — header included — is a ticker.
+- Fix: strip a leading `ticker`/`symbol`/`name` token (case-insensitive) from
+  the newline-delimited branch as well; the header list is now the shared
+  `_TICKER_HEADERS` constant.
+- Regression tests: `tests/test_portfolio_repository.py`
+  (`test_read_tickers_bare_column_header_is_not_a_ticker`,
+  `test_read_tickers_bare_column_header_only_returns_empty`).
+
+### 2026 — Account labels silently default to non-registered in tax drags
+
+- Symptom: a report described a TFSA holding as non-registered, so its
+  withholding drag was reported as zero and its income drag as taxable.
+- Root cause: `pysharpe.optimization.tax_location._normalize_account` maps any
+  unrecognised label to `AccountType.NON_REG`. That is a reasonable internal
+  default for the engine, but a caller passing free-form account names
+  (`"TFSA-A"`, `"RRSP-2"`) silently inherits it.
+- Fix: callers that accept arbitrary account labels resolve them explicitly and
+  raise on unknown values. `pysharpe.analysis.xray._resolve_account_type` does
+  this, and `portfolio_xray` requires an `account_types` entry for every account
+  in the snapshot.
+- Guard: never pass a user-supplied account label straight into
+  `AssetLocationEngine` without resolving it first.
+
+### 2026 — Sortino mixed a geometric numerator with a periodic MAR
+
+- Symptom: `sortino_ratio(pd.Series([0.1, -0.1]), periods_per_year=2)` returned
+  about `-0.1`; every zero-mean return stream reported a non-zero ratio, and
+  Sortino values in fund comparisons were not comparable across compounding
+  rates.
+- Root cause: the numerator annualised a **geometric** return
+  (`annualize_return`) and subtracted only the annual `risk_free_rate`, while
+  the denominator measured a periodic lower partial moment about
+  `target_return + risk_free_rate / periods_per_year`. Numerator and
+  denominator therefore used different excess-return definitions.
+- Fix: one MAR (`target_return + risk_free_rate / periods_per_year`) drives both
+  legs; the numerator is the arithmetic mean excess return, annualised
+  linearly. Zero downside deviation and fewer than two finite observations
+  raise `ValueError` instead of returning a degenerate ratio.
+- Regression tests: `test_sortino_ratio_zero_mean_symmetric_is_zero`,
+  `test_sortino_ratio_matches_downside_moment_definition`,
+  `test_sortino_ratio_hand_computed_known_answer`.
+- Grep guard: `rg -n "annualize_return\(" src/pysharpe/metrics.py` must not match
+  inside `sortino_ratio` or the default `"arithmetic"` path of `sharpe_ratio`.
+  Geometric compounding belongs to `annualize_return`/`cagr` (or explicit
+  `sharpe_ratio(..., return_method="geometric")`) and must stay out of default
+  arithmetic reward-to-risk ratios.
+
+### 2026 — `sharpe_ratio` defaulted to geometric compounding instead of arithmetic excess return
+
+- **Symptom:** `sharpe_ratio(pd.Series([0.1, -0.1]), risk_free_rate=0.0, periods_per_year=2)` returned a negative ratio instead of `0.0`, diverging from `sortino_ratio`, `expected_return`, `SharpeOptimizer`, and `app/analytics.py`.
+- **Root cause:** `sharpe_ratio` unconditionally fed `annualize_return` (geometric CAGR) into its excess-return numerator.
+- **Fix:** Default `sharpe_ratio` to `return_method="arithmetic"` (`expected_return(returns) - risk_free_rate`), while preserving explicit `return_method="geometric"` for callers that want compound CAGR comparisons.
+- **Regression tests:** `test_sharpe_ratio_handles_risk_free_rate`, `test_sharpe_ratio_zero_mean_symmetric_is_zero`, and `test_sharpe_ratio_dataframe_and_invalid_method` in `tests/test_metrics.py`.
+
+### 2026 — Implicit `pct_change()` forward-fill fabricated zero returns across missing prices
+
+- **Symptom:** `compute_returns(..., method="simple")`, `plot_correlation_heatmap`,
+  and optimizer/app return loaders called `.pct_change()` without
+  `fill_method=None`. Pandas' default `fill_method="pad"` silently forward-filled
+  missing price observations before dividing, manufacturing `0.0` returns on
+  missing dates (inconsistent with `method="log"`, distorting correlation and
+  volatility).
+- **Fix:** Passed `fill_method=None` at all `.pct_change()` call sites so
+  missing endpoints produce `NaN` rather than fabricated `0.0` returns.
+- **Regression tests:** `test_compute_returns_missing_endpoint_does_not_fabricate_zero`
+  in `tests/test_metrics.py` and
+  `test_plot_correlation_heatmap_internal_gap_does_not_fabricate_zero_returns` in
+  `tests/test_visualization_charts.py`.
+
+### 2026 — Walk-forward backtest dropped transition-day returns and overcharged fees
+
+- **Symptom:** `WalkForwardBacktester` handed `initial_capital` cash (ignoring
+  held shares) to each new test fold's `HistoricalBacktester`, losing overnight
+  market returns across window boundaries and charging 100%-turnover entry
+  costs at every fold even when holdings barely changed.
+- **Fix:** Carry `initial_shares` / `ending_shares_` across fold transitions so
+  boundary closes mark held positions to market, liquidate dropped holdings, and
+  charge costs strictly on executed turnover.
+- **Regression tests:** `test_walk_forward_preserves_transition_return_and_turnover_costs`
+  and `test_walk_forward_rotates_and_liquidates_dropped_asset` in
+  `tests/test_analysis_backtest_engine.py`.
+
+### 2026 — HistoryLinker divided USD proxies by USDCAD=X instead of multiplying
+
+- **Symptom:** `HistoryLinker.get_stitched_series` with `fx_adjust=True`
+  computed `proxy_price * (1.0 / fx_price)` using `USDCAD=X` (CAD per 1 USD),
+  inverting currency movements relative to `apply_fx_conversion` (`USD * USDCAD=X`).
+  Constant-FX unit tests masked the direction bug because the handover scalar
+  cancelled constant FX factors.
+- **Fix:** Multiplied USD proxies by `fx_price` (`USD * CAD/USD = CAD`) and
+  added a time-varying `USDCAD=X` regression test.
+- **Regression test:** `test_stitched_series_fx_direction_with_varying_usdcad`
+  in `tests/test_data_linkage.py`.
+
+### 2026 — Unbounded chronological `.ffill()` carried arbitrarily stale FX quotes
+
+- **Symptom:** Chronological forward-fill in `apply_fx_conversion` and
+  `HistoryLinker` carried an old `USDCAD=X` observation indefinitely across
+  multi-week FX feed outages or holidays.
+- **Fix:** Extracted shared `align_fx_rates` helper (`src/pysharpe/data/fetcher.py`)
+  enforcing a configurable `max_fx_staleness_days: int | None = 7` calendar-day
+  age limit chronologically before un-sorting, excluding stale rows cleanly across
+  both `apply_fx_conversion` and `HistoryLinker`.
+- **Regression tests:** `test_apply_fx_conversion_excludes_stale_fx_beyond_limit`,
+  `test_apply_fx_conversion_staleness_opt_out_and_validation`, and
+  `test_apply_fx_conversion_stale_fx_unsorted_preserves_prefix_invariance` in
+  `tests/test_fx_adjustment.py`;
+  `test_stitched_series_excludes_stale_fx_rows_beyond_limit` in
+  `tests/test_data_linkage.py`.
+
+### 2026 — `simulate_dca` truncated month `N` and compounded end-of-month deposits immediately
+
+- **Symptom:** `simulate_dca(months=N, ...)` previously emitted `months=0..N-1` (`N` points stopping short of month `N`) and grew each deposit by `(1 + monthly_rate)` even though its docstring promised end-of-month contributions (`$111.10` at month 1 instead of `$111.00` for `$100` initial, `$10` monthly, 1% effective monthly rate).
+- **Fix:** Project `0..months` inclusive (`months + 1` points covering `months` elapsed months) and default to `deposit_timing="end"` (`monthly_contribution * (powers - 1) / monthly_rate`), while supporting explicit `deposit_timing="start"` (annuity due) across `simulate_dca`, `pysharpe simulate-dca --deposit-timing`, and `render_dca_projection`.
+- **Regression tests:** `test_simulate_dca_returns_expected_series`, `test_simulate_dca_deposit_timing_end_vs_start`, and `test_simulate_dca_zero_rate_and_invalid_timing` in `tests/test_visualization_frontier.py`.
+
+### 2026 — Dashboard analysis cache omitted price contents
+
+- Symptom: replacing an uploaded price history with different values but the
+  same tickers, dates, weights, and return basis reused the previous analysis,
+  even when the user requested analysis again.
+- Root cause: the session cache compared control values but not the actual
+  selected price frame. Mutating that frame in place had the same effect.
+- Fix: compare the current price frame with an independent snapshot before
+  reusing the cached analysis. This does not refresh upstream data or verify
+  its freshness, source vintage, or point-in-time availability.
+- Regression tests: `tests/test_app_analysis_cache.py` exercises replacement,
+  in-place mutation, frame-structure changes, and unchanged-frame reuse.
+
+### 2026 — Chronological filling and calendar boundaries
+
+- Forward-fill in input row order is unsafe when timestamps are unsorted: a
+  future observation can fill an earlier row. FX conversion and dashboard
+  cleaning now fill chronologically before restoring row order. Synthetic prefix
+  regressions are in `tests/test_fx_adjustment.py`, `tests/test_data_linkage.py`,
+  and `tests/test_app_helpers.py`. Other forward-fill sites require their own
+  ordering and staleness review; a search alone cannot establish causality.
+- Treating the final input row as a period end made calendar rebalance events
+  and fees change when future data was appended. Calendar rebalances now run
+  at the first observed close in a new period, after marking existing holdings.
+  `tests/test_analysis_backtest_engine.py` checks prefix invariance and exact
+  values across monthly, quarterly and annual boundaries.
+- See [temporal leakage](temporal_leakage.md) for unresolved issues, assumptions,
+  and the distinction between retrospective and point-in-time calculations.
+
 ### 2026 — Empty market-data series cannot prove freshness
 
 - Symptom: a caller supplied provenance metadata for an all-missing price or FX
@@ -602,6 +821,33 @@ bug that shipped and was later fixed — the goal is to prevent recurrence.
   been removed entirely.  Concentration risk is handled natively by
   Ledoit-Wolf covariance shrinkage.
 
+### 2026 — Multi-account cash-flow rebalance sell-sizing, zero-cash & whole-share FX bugs
+- **Symptoms**:
+  1. `evaluate_taxable_rebalance` under-sized sell amounts by `frac_in_acct` when an
+     asset was split across multiple accounts (multiplying `acct_val * (sell_weight / current_w)`
+     by `acct_val / total_asset_val` a second time).
+  2. `allocate_contribution_cash_flow` overwrote duplicate `(ticker, account)` rows when
+     constructing `current_values_nested`, appended duplicate account labels to
+     `acct_types_list[t]`, and omitted post-buy `buy_orders` amounts from `current_values_nested`.
+  3. `build_rebalance_plan` crashed on multi-account portfolios whenever one account had
+     `$0` current equity (`account_cash[acct] == 0.0` passed to `allocate_contribution`),
+     did not round `total_value == 0` splits to cents, and deducted an FX fee even when
+     `allow_fractional=False` floored purchases to `0` whole shares.
+- **Fix**:
+  1. Removed double `frac_in_acct` scaling in `evaluate_taxable_rebalance`; aggregated
+     duplicate `(ticker, account)` rows and post-buy amounts in `allocate_contribution_cash_flow`.
+  2. Extracted `_apply_fx_and_share_rounding` and `_zero_allocation_frame` in `rebalance.py`,
+     preserving full pre-fee cash in `leftover_cash` when `floored == 0`, rounding empty-account
+     splits to cents with exact remainder conservation, and skipping `allocate_contribution`
+     when an account's apportioned cash is `$0`.
+- **Regression tests**:
+  - `TestMultiAccountAndDuplicateRowsRegressions` in `tests/test_cash_flow_rebalance.py`
+  - `test_build_rebalance_plan_multi_account_zero_equity_account_does_not_crash`,
+    `test_build_rebalance_plan_three_empty_accounts_rounds_cash_to_cents`, and
+    `test_build_rebalance_plan_zero_whole_shares_does_not_burn_fx_fee` in
+    `tests/test_execution_rebalance.py`
+- **Grep guard**: `grep -rn 'frac_in_acct' src/pysharpe/execution/` (must return 0 matches)
+
 ---
 
 ## Pre-commit verification checklist
@@ -609,10 +855,39 @@ bug that shipped and was later fixed — the goal is to prevent recurrence.
 Before declaring any change "done", verify:
 
 - [ ] All MER values are decimal fractions (< 0.10)?
-- [ ] No `.bfill()` on time-series data?
+- [ ] No future-dependent filling of historical time-series data? Test prefix invariance as well as searching for `.bfill()`; chronological forward-fill also requires an explicit staleness policy.
 - [ ] FX conversion excludes rows without rate coverage instead of backfilling?
 - [ ] `AssetTaxCharacteristics` income fractions sum to 1.0?
 - [ ] Caches invalidated properly (mtime keys, `cache_clear()` in tests)?
 - [ ] New public symbols registered in `_EXPORT_MAP`, `TYPE_CHECKING`, AND `__all__`?
 - [ ] Tests use synthetic data only, with fixed seeds?
 - [ ] No new dependencies on network calls, day-trading, or price prediction?
+
+### Annual income-tax drag uses distributed cash flow
+
+For taxable accounts, supply `distribution_yield` as annual gross taxable
+distributions divided by opening position NAV. The four character fractions
+partition those distributions, including distributed gains. Exclude unrealized
+appreciation. Supply zero for known zero distributions. Missing yield is unknown.
+Keep `dividend_yield` separate for the withholding model. Benchmark presets
+use scenario yield estimates. An 8% total return already includes distributions.
+On CAD 100,000, a 1% entirely foreign distribution taxed at 45% costs CAD 450
+(45 basis points), leaving CAD 7,550. X-ray scales position tax by total NAV
+including cash. Directly held US securities assume investor-level withholding
+credit in taxable accounts; Canadian wrappers retain fund-level withholding drag
+in every account. Verify whether fund-level costs are already embedded in the
+return series before interpreting estimates.
+
+### 2026 — Tracking error silently aligned mismatched return dates
+
+- Equal-length return inputs could have different date indexes. Pandas then
+  silently aligned only overlapping labels, producing a plausible statistic
+  for a different sample; multi-column inputs also silently used column one.
+- `tracking_error` requires matching, unique indexes in the same order and
+  exactly one column per input. It excludes non-finite observations pairwise,
+  requires two finite pairs, and rejects nonpositive annualization frequency.
+  Callers must align dates explicitly before invoking it.
+- Regression tests: `tests/test_metrics.py` tracking-error alignment and
+  boundary cases. Related subtraction search: `rg 'returns_a\s*-\s*returns_b|iloc\[:,\s*0\].*[-+]' src/pysharpe`.
+  The rolling comparison path aligns prices upstream; its missing-price
+  temporal semantics are a separate investigation.

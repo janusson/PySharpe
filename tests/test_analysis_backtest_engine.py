@@ -167,11 +167,66 @@ def test_historical_backtester_run_calendar_rebalance():
 
     result = backtester.run()
 
-    # "2024-01-29" (M), "2024-01-30" (T), "2024-01-31" (W), "2024-02-01" (Th)
-    # The monthly calendar boundary is Jan 31st, plus the final day always triggers.
-    assert len(result.rebalance_events) == 2
-    assert result.rebalance_events[0] == pd.Timestamp("2024-01-31")
-    assert result.rebalance_events[1] == pd.Timestamp("2024-02-01")
+    # The first observed close in February executes January's rebalance.
+    assert result.rebalance_events.tolist() == [pd.Timestamp("2024-02-01")]
+    assert result.portfolio_value.tolist() == pytest.approx([1000, 1100, 1250, 1250])
+    assert result.historical_weights.iloc[2]["AAPL"] == pytest.approx(0.6)
+    assert result.historical_weights.iloc[3]["AAPL"] == pytest.approx(0.5)
+
+
+@pytest.mark.parametrize("freq", ["M", "ME", "MS"])
+def test_calendar_rebalance_is_prefix_invariant_with_costs(freq):
+    dates = pd.to_datetime(
+        ["2024-01-29", "2024-01-30", "2024-01-31", "2024-02-01", "2024-02-02"]
+    )
+    prices = pd.DataFrame(
+        {"A": [100.0, 200.0, 220.0, 240.0, 260.0], "B": [100.0] * 5},
+        index=dates,
+    )
+    kwargs = dict(
+        target_weights={"A": 0.5, "B": 0.5},
+        initial_capital=1000.0,
+        rebalance_freq=freq,
+        fee_per_trade=10.0,
+    )
+    full = HistoricalBacktester(prices=prices, **kwargs).run()
+    for end in range(1, len(prices) + 1):
+        prefix = HistoricalBacktester(prices=prices.iloc[:end], **kwargs).run()
+        pd.testing.assert_series_equal(
+            prefix.portfolio_value, full.portfolio_value.iloc[:end]
+        )
+        pd.testing.assert_frame_equal(
+            prefix.historical_weights, full.historical_weights.iloc[:end]
+        )
+        assert (
+            prefix.rebalance_events.tolist()
+            == full.rebalance_events[full.rebalance_events <= dates[end - 1]].tolist()
+        )
+    assert full.rebalance_events.tolist() == [pd.Timestamp("2024-02-01")]
+    assert full.portfolio_value.iloc[3] == pytest.approx(1646.0)
+
+
+@pytest.mark.parametrize(
+    ("freq", "dates", "expected"),
+    [
+        ("ME", ["2024-03-28", "2024-04-02", "2024-04-03"], "2024-04-02"),
+        ("QE", ["2024-03-28", "2024-04-02", "2024-05-01"], "2024-04-02"),
+        ("YE", ["2023-12-29", "2024-01-02", "2024-02-01"], "2024-01-02"),
+    ],
+)
+def test_calendar_rebalance_on_first_observed_close_after_boundary(
+    freq, dates, expected
+):
+    prices = pd.DataFrame(
+        {"A": [100.0, 200.0, 200.0], "B": [100.0, 100.0, 100.0]},
+        index=pd.to_datetime(dates),
+    )
+    result = HistoricalBacktester(
+        prices, {"A": 0.5, "B": 0.5}, rebalance_freq=freq
+    ).run()
+    assert result.rebalance_events.tolist() == [pd.Timestamp(expected)]
+    assert result.portfolio_value.iloc[1] == pytest.approx(15000.0)
+    assert result.historical_weights.iloc[1].tolist() == pytest.approx([0.5, 0.5])
 
 
 def test_historical_backtester_run_vol_threshold_rebalance():
@@ -414,3 +469,219 @@ class TestWalkForwardMissingData:
         ).run()
         assert np.all(np.isfinite(result.portfolio_value.values))
         assert len(result.portfolio_value) == 28
+
+
+def test_walk_forward_preserves_transition_return_and_turnover_costs():
+    """Window transitions must mark carried shares to market and tax only turnover."""
+    from pysharpe.optimization.base import OptimizationResult
+
+    class _EqualOptimizer:
+        def __init__(self, data):
+            self.assets = data.columns.tolist()
+
+        def optimize(self):
+            return OptimizationResult(
+                weights={"A": 0.5, "B": 0.5},
+                expected_return=0.0,
+                volatility=0.0,
+                sharpe_ratio=0.0,
+            )
+
+    dates = pd.date_range("2024-01-01", periods=6)
+    prices = pd.DataFrame(
+        {
+            "A": [10.0, 10.0, 10.0, 10.0, 20.0, 20.0],
+            "B": [10.0, 10.0, 10.0, 10.0, 10.0, 10.0],
+        },
+        index=dates,
+    )
+    result = WalkForwardBacktester(
+        optimizer_factory=_EqualOptimizer,
+        train_window_days=2,
+        test_window_days=2,
+        initial_capital=1000.0,
+        slippage_pct=0.01,
+    ).run(prices)
+
+    # Day 2 (window 1 start): 1000 * 0.01 = 10 entry fee -> 990 invested (49.5 A, 49.5 B).
+    # Day 3: 990.
+    # Day 4 (window 2 boundary): A doubles to 20 -> pre-trade NAV = 49.5*20 + 49.5*10 = 1485.
+    # Rebalance to 50/50 trades 247.5 of A + 247.5 of B = 495 turnover -> 4.95 fee -> 1480.05.
+    expected = [990.0, 990.0, 1480.05, 1480.05]
+    assert result.portfolio_value.tolist() == pytest.approx(expected)
+
+
+def test_walk_forward_rotates_and_liquidates_dropped_asset():
+    """Assets absent from a new fold's target_weights are liquidated cleanly with costs."""
+    from pysharpe.optimization.base import OptimizationResult
+
+    calls = {"n": 0}
+
+    class _RotatingOptimizer:
+        def __init__(self, data):
+            pass
+
+        def optimize(self):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                weights = {"A": 1.0, "B": 0.0}
+            else:
+                weights = {"B": 1.0}
+            return OptimizationResult(
+                weights=weights,
+                expected_return=0.0,
+                volatility=0.0,
+                sharpe_ratio=0.0,
+            )
+
+    dates = pd.date_range("2024-01-01", periods=6)
+    prices = pd.DataFrame(
+        {
+            "A": [10.0, 10.0, 10.0, 12.0, 12.0, 12.0],
+            "B": [10.0, 10.0, 10.0, 10.0, 10.0, 15.0],
+        },
+        index=dates,
+    )
+    result = WalkForwardBacktester(
+        optimizer_factory=_RotatingOptimizer,
+        train_window_days=2,
+        test_window_days=2,
+        initial_capital=1000.0,
+        slippage_pct=0.01,
+    ).run(prices)
+
+    # Day 2: buy 1000 A minus 10 fee = 990 -> 99 shares of A.
+    # Day 3: A=12 -> 1188.
+    # Day 4: self-financing liquidation of 99 A ($1188) and purchase of $x B:
+    # x + 0.01 * (1188 + x) = 1188  =>  1.01 x = 1176.12  =>  x = 1164.4752475247524.
+    # At B=10 -> 116.44752475247524 shares B. Day 5: B=15 -> 1746.7128712871286.
+    assert result.portfolio_value.tolist() == pytest.approx(
+        [990.0, 1188.0, 1164.4752475247524, 1746.7128712871286]
+    )
+    assert result.historical_weights.loc[dates[4], "A"] == pytest.approx(0.0)
+    assert result.historical_weights.loc[dates[5], "B"] == pytest.approx(1.0)
+
+
+def test_walk_forward_preserves_prices_across_window_boundaries():
+    dates = pd.date_range("2024-01-01", periods=6)
+    prices = pd.DataFrame({"ETF": [100, 100, 100, 110, 121, 133.1]}, index=dates)
+
+    result = WalkForwardBacktester(
+        optimizer_factory=_DummyOptimizer,
+        train_window_days=2,
+        test_window_days=2,
+        initial_capital=10_000.0,
+    ).run(prices)
+
+    assert result.portfolio_value.tolist() == pytest.approx(
+        [10_000.0, 11_000.0, 12_100.0, 13_310.0]
+    )
+
+
+def test_walk_forward_carries_drifted_multi_asset_holdings():
+    """A fold must mark drifted shares before restoring equal target weights."""
+    prices = pd.DataFrame(
+        {
+            "A": [100, 100, 100, 200, 300, 330, 363],
+            "B": [100, 100, 100, 100, 100, 100, 100],
+        },
+        index=pd.date_range("2024-01-01", periods=7),
+    )
+    result = WalkForwardBacktester(
+        optimizer_factory=_DummyOptimizer,
+        train_window_days=2,
+        test_window_days=2,
+        initial_capital=10_000.0,
+    ).run(prices)
+
+    # Initially 50 shares of each asset. At the next fold's first close,
+    # those shares are worth 20,000, then rebalance to 10,000 per asset.
+    # The resulting 100/3 A shares and 100 B shares grow to 21,000, then
+    # 22,100 before the final fold's rebalance.
+    assert result.portfolio_value.tolist() == pytest.approx(
+        [10_000.0, 15_000.0, 20_000.0, 21_000.0, 22_100.0]
+    )
+    assert result.historical_weights.iloc[1].tolist() == pytest.approx([2 / 3, 1 / 3])
+    assert result.historical_weights.iloc[2].tolist() == pytest.approx([0.5, 0.5])
+
+
+def test_walk_forward_preserves_returns_with_one_day_test_windows():
+    dates = pd.date_range("2024-01-01", periods=5)
+    prices = pd.DataFrame({"ETF": [100, 100, 100, 110, 121]}, index=dates)
+
+    result = WalkForwardBacktester(
+        optimizer_factory=_DummyOptimizer,
+        train_window_days=2,
+        test_window_days=1,
+        initial_capital=10_000.0,
+        fee_per_trade=5.0,
+    ).run(prices)
+
+    assert result.portfolio_value.tolist() == pytest.approx(
+        [9_995.0, 10_994.5, 12_093.95]
+    )
+
+
+def test_walk_forward_appending_future_prices_preserves_existing_prefix():
+    dates = pd.date_range("2024-01-01", periods=8)
+    prices = pd.DataFrame(
+        {
+            "A": [100, 110, 121, 133.1, 146.41, 161.051, 177.1561, 194.87171],
+            "B": [100, 90, 81, 72.9, 65.61, 59.049, 200, 200],
+        },
+        index=dates,
+    )
+
+    class BestTrainingReturnOptimizer:
+        def __init__(self, data: pd.DataFrame):
+            self.data = data
+
+        def optimize(self) -> OptimizationResult:
+            returns = self.data.pct_change(fill_method=None).mean()
+            winner = str(returns.idxmax())
+            return OptimizationResult({winner: 1.0}, 0.0, 0.0, 0.0)
+
+    backtester = WalkForwardBacktester(
+        optimizer_factory=BestTrainingReturnOptimizer,
+        train_window_days=2,
+        test_window_days=2,
+        initial_capital=10_000.0,
+    )
+
+    prefix = backtester.run(prices.iloc[:6])
+    extended = backtester.run(prices)
+
+    pd.testing.assert_series_equal(
+        prefix.portfolio_value,
+        extended.portfolio_value.loc[prefix.portfolio_value.index],
+    )
+
+
+def test_walk_forward_charges_only_actual_transition_trades():
+    dates = pd.date_range("2024-01-01", periods=6)
+    prices = pd.DataFrame(
+        {"A": [100, 100, 100, 110, 121, 133.1], "B": [100] * 6}, index=dates
+    )
+    targets = iter(({"A": 1.0}, {"B": 1.0}))
+
+    class FixedTargetOptimizer:
+        def __init__(self, data: pd.DataFrame, weights: dict[str, float]):
+            self.weights = weights
+
+        def optimize(self) -> OptimizationResult:
+            return OptimizationResult(self.weights, 0.0, 0.0, 0.0)
+
+    def optimizer_factory(data: pd.DataFrame) -> FixedTargetOptimizer:
+        return FixedTargetOptimizer(data, next(targets))
+
+    result = WalkForwardBacktester(
+        optimizer_factory=optimizer_factory,
+        train_window_days=2,
+        test_window_days=2,
+        initial_capital=10_000.0,
+        fee_per_trade=5.0,
+    ).run(prices)
+
+    assert result.portfolio_value.tolist() == pytest.approx(
+        [9_995.0, 10_994.5, 12_083.95, 12_083.95]
+    )

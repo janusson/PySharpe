@@ -56,6 +56,7 @@ class HistoricalBacktester:
         fee_per_trade: float = 0.0,
         slippage_pct: float = 0.0,
         spread_pct: float = 0.0,
+        initial_shares: dict[str, float] | None = None,
     ) -> None:
         """Initialize the backtester with price data and rule configurations.
 
@@ -70,7 +71,10 @@ class HistoricalBacktester:
             The starting cash value injected into the simulation at t=0.
         rebalance_freq : str, optional
             A pandas frequency string dictating calendar rebalancing. Common values
-            include 'M' (monthly end), 'Q' (quarterly), or 'A' (annual). If None,
+            include 'M' (monthly), 'Q' (quarterly), or 'A' (annual). A
+            rebalance executes at the first observed close in a new period,
+            after the prior holdings earn that day's return. The initial close
+            establishes the portfolio and is not a calendar rebalance. If None,
             the portfolio is not rebalanced based on the calendar.
         abs_band : float, optional
             Absolute deviation threshold (e.g., 0.05). If an asset's weight drifts
@@ -116,19 +120,35 @@ class HistoricalBacktester:
         self.fee_per_trade = fee_per_trade
         self.slippage_pct = slippage_pct
         self.spread_pct = spread_pct
+        self.initial_shares = initial_shares
+        self.ending_shares_: dict[str, float] = {}
 
         # Identify valid assets
         available_assets = set(self.prices.columns)
         target_assets = set(self.target_weights.keys())
-        self.assets = sorted(list(available_assets.intersection(target_assets)))
+        if initial_shares is not None:
+            for asset, qty in initial_shares.items():
+                if not np.isfinite(qty) or qty < 0.0:
+                    raise ValueError(
+                        f"Initial shares for {asset!r} must be finite and non-negative."
+                    )
+            missing_held = sorted(set(initial_shares.keys()) - available_assets)
+            if missing_held:
+                raise ValueError(
+                    f"Initial held assets missing from prices data: {', '.join(missing_held)}"
+                )
+            held_assets = {a for a, qty in initial_shares.items() if abs(qty) > 1e-12}
+        else:
+            held_assets = set()
+        self.assets = sorted(available_assets.intersection(target_assets | held_assets))
 
         if not self.assets:
             raise ValueError(
                 "No overlapping assets found between prices and target weights."
             )
 
-        # Construct target vector
-        raw_targets = np.array([self.target_weights[a] for a in self.assets])
+        # Construct target vector (assets held previously but absent from targets liquidate to 0)
+        raw_targets = np.array([self.target_weights.get(a, 0.0) for a in self.assets])
         total_target = raw_targets.sum()
         if total_target <= 0:
             raise ValueError("Total target weight must be positive.")
@@ -150,6 +170,64 @@ class HistoricalBacktester:
         variable = turnover_dollars * (self.slippage_pct + self.spread_pct / 2.0)
         fixed = n_orders * self.fee_per_trade
         return float(variable + fixed)
+
+    def _carried_starting_capital(self, asset_values: np.ndarray) -> float:
+        """Solve equity plus executed transition costs equals starting value.
+
+        Final equity determines every target position and hence the turnover
+        and number of orders, including sales needed to pay fees. The equation
+        is linear between position sign changes and the existing $0.0001
+        commission threshold. Enumerate those intervals rather than iterating
+        a potentially discontinuous fixed-fee equation to apparent convergence.
+        """
+        value = float(asset_values.sum())
+        order_threshold = 1e-4
+        variable_rate = self.slippage_pct + self.spread_pct / 2.0
+        nonzero_targets = self.targets != 0.0
+        position_breaks = (
+            asset_values[nonzero_targets, None]
+            + np.array([-order_threshold, 0.0, order_threshold])
+        ) / self.targets[nonzero_targets, None]
+        breaks = np.unique(np.concatenate(([0.0, value], position_breaks.ravel())))
+        breaks = breaks[(breaks >= 0.0) & (breaks <= value)]
+        midpoints = (breaks[:-1] + breaks[1:]) / 2.0
+        deltas = midpoints[:, None] * self.targets - asset_values
+        signs = np.sign(deltas)
+        orders = (np.abs(deltas) > order_threshold).sum(axis=1)
+        denominator = 1.0 + variable_rate * (signs @ self.targets)
+        numerator = (
+            value - self.fee_per_trade * orders + variable_rate * (signs @ asset_values)
+        )
+        roots = np.divide(
+            numerator,
+            denominator,
+            out=np.full_like(numerator, np.nan),
+            where=denominator != 0.0,
+        )
+        inside_interval = (roots >= breaks[:-1]) & (roots <= breaks[1:])
+        candidates = np.concatenate((breaks, roots[inside_interval], midpoints))
+        final_trades = np.abs(candidates[:, None] * self.targets - asset_values)
+        fees = variable_rate * final_trades.sum(axis=1) + self.fee_per_trade * (
+            final_trades > order_threshold
+        ).sum(axis=1)
+        feasible = np.isclose(candidates + fees, value, rtol=1e-12, atol=1e-9)
+        if feasible.any():
+            return float(candidates[feasible].max())
+
+        liquidation_fees = self._transaction_costs(
+            float(np.abs(asset_values).sum()),
+            int((np.abs(asset_values) > order_threshold).sum()),
+        )
+        if liquidation_fees >= value:
+            return 0.0
+        raise RuntimeError(
+            "No self-financing exact-target transition exists with these fixed "
+            f"fees: NAV ${value:,.2f}, "
+            f"{int(np.count_nonzero(nonzero_targets))} target position(s), "
+            f"${self.fee_per_trade:,.2f} per order, "
+            f"{variable_rate:.4%} variable cost on turnover. Reduce the fixed "
+            "fee, add starting capital, or reduce the number of target assets."
+        )
 
     def run(self) -> BacktestResult:
         """Execute the chronological backtest simulation.
@@ -174,6 +252,7 @@ class HistoricalBacktester:
         n_days, n_assets = price_matrix.shape
 
         if n_days == 0:
+            self.ending_shares_ = dict.fromkeys(self.assets, 0.0)
             return BacktestResult(
                 pd.Series(dtype=float),
                 pd.DataFrame(columns=self.assets),
@@ -196,19 +275,14 @@ class HistoricalBacktester:
             period_freq = _PERIOD_ALIAS_MAP.get(
                 self.rebalance_freq, self.rebalance_freq
             )
-            # Group by period and mark the last day of each period
+            # Detect a crossed period using only the current and prior dates.
             if isinstance(dates, pd.DatetimeIndex):
                 period_idx = dates.to_period(period_freq)  # type: ignore[union-attr]
             else:
                 dates_dt = pd.DatetimeIndex(dates)
                 period_idx = dates_dt.to_period(period_freq)
-            is_period_end = np.zeros(n_days, dtype=bool)
             if n_days > 1:
-                is_period_end[:-1] = period_idx[:-1] != period_idx[1:]
-            # The last element is always a period end in this logic
-            if n_days > 0:
-                is_period_end[-1] = True
-            calendar_triggers = is_period_end
+                calendar_triggers[1:] = period_idx[1:] != period_idx[:-1]
 
         # Simulation State
         current_shares = np.zeros(n_assets)
@@ -219,21 +293,32 @@ class HistoricalBacktester:
         rebalance_dates = []
 
         # Initial Setup (Day 0)
-        # Assume buy at Close of Day 0
+        # Either invest initial cash from scratch or carry and rebalance existing shares.
         initial_prices = price_matrix[0]
-        initial_target_dollars = self.initial_capital * self.targets
-
-        # Calculate initial fees
-        initial_num_trades = np.sum(initial_target_dollars > 1e-4)
-        total_initial_fees = self._transaction_costs(
-            float(np.sum(initial_target_dollars)), int(initial_num_trades)
-        )
-
-        actual_starting_capital = max(0.0, self.initial_capital - total_initial_fees)
+        if self.initial_shares is None:
+            pre_trade_value = self.initial_capital
+            initial_target_dollars = pre_trade_value * self.targets
+            initial_num_trades = np.sum(initial_target_dollars > 1e-4)
+            total_initial_fees = self._transaction_costs(
+                float(np.sum(initial_target_dollars)), int(initial_num_trades)
+            )
+            actual_starting_capital = max(0.0, pre_trade_value - total_initial_fees)
+        else:
+            held_shares = np.array(
+                [float(self.initial_shares.get(a, 0.0)) for a in self.assets],
+                dtype=float,
+            )
+            asset_values = held_shares * initial_prices
+            pre_trade_value = float(np.sum(asset_values))
+            if pre_trade_value <= 0.0:
+                actual_starting_capital = 0.0
+            else:
+                actual_starting_capital = self._carried_starting_capital(asset_values)
         if actual_starting_capital <= 0.0:
             # Initial costs consume the whole stake: no positions are opened
             # and the simulation records a flat zero equity curve.
             portfolio_values[0] = 0.0
+            self.ending_shares_ = dict.fromkeys(self.assets, 0.0)
             return BacktestResult(
                 pd.Series(portfolio_values, index=dates, name="Portfolio Value"),
                 pd.DataFrame(daily_weights, index=dates, columns=self.assets),
@@ -252,6 +337,7 @@ class HistoricalBacktester:
             total_value = np.sum(asset_values)
             portfolio_values[t] = total_value
             if total_value <= 0:
+                current_shares = np.zeros(n_assets)
                 break  # Portfolio wiped out; stop simulation
             current_weights = asset_values / total_value
 
@@ -313,6 +399,7 @@ class HistoricalBacktester:
                     total_value = 0.0
                     portfolio_values[t] = 0.0
                     daily_weights[t] = current_weights
+                    current_shares = np.zeros(n_assets)
                     break
                 total_value -= total_fees
 
@@ -325,6 +412,9 @@ class HistoricalBacktester:
             portfolio_values[t] = total_value
             daily_weights[t] = current_weights
 
+        self.ending_shares_ = {
+            asset: float(qty) for asset, qty in zip(self.assets, current_shares)
+        }
         return BacktestResult(
             portfolio_value=pd.Series(
                 portfolio_values, index=dates, name="Portfolio Value"
@@ -442,6 +532,7 @@ class WalkForwardBacktester:
         rebalance_events = []
 
         current_capital = self.initial_capital
+        current_shares: dict[str, float] | None = None
         start_idx = 0
 
         # Run until we can't form a full training window
@@ -458,8 +549,9 @@ class WalkForwardBacktester:
             # 2. Test
             test_data = prices.iloc[train_end_idx:test_end_idx]
 
-            # Use HistoricalBacktester to simulate the test window
-            # Start the test window with the ending capital of the previous window
+            # Use HistoricalBacktester to simulate the test window.
+            # Window 0 deploys initial_capital cash; later windows mark carried
+            # shares to market and charge costs only on actual turnover.
             sub_backtester = HistoricalBacktester(
                 prices=test_data,
                 target_weights=target_weights,
@@ -469,6 +561,7 @@ class WalkForwardBacktester:
                 fee_per_trade=self.fee_per_trade,
                 slippage_pct=self.slippage_pct,
                 spread_pct=self.spread_pct,
+                initial_shares=current_shares,
             )
             sub_result = sub_backtester.run()
 
@@ -477,8 +570,9 @@ class WalkForwardBacktester:
             historical_weights.append(sub_result.historical_weights)
             rebalance_events.append(dates[train_end_idx])
 
-            # Update capital for the next iteration
+            # Carry ending holdings and capital into the next window
             current_capital = sub_result.portfolio_value.iloc[-1]
+            current_shares = sub_backtester.ending_shares_
 
             # Step forward
             start_idx += self.test_window_days
@@ -490,7 +584,7 @@ class WalkForwardBacktester:
             ~combined_values.index.duplicated(keep="last")
         ]
 
-        combined_weights = pd.concat(historical_weights)
+        combined_weights = pd.concat(historical_weights).fillna(0.0)
         combined_weights = combined_weights[
             ~combined_weights.index.duplicated(keep="last")
         ]
@@ -531,7 +625,7 @@ class WalkForwardBacktester:
         # Calculate benchmark curve
         # Align benchmark with the strategy's dates
         bench_prices = prices[benchmark_ticker].loc[strategy_curve.index]
-        bench_returns = bench_prices.pct_change().fillna(0)
+        bench_returns = bench_prices.pct_change(fill_method=None).fillna(0)
         benchmark_curve = self.initial_capital * (1 + bench_returns).cumprod()
 
         comparison = pd.DataFrame(
