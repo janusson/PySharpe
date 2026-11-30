@@ -877,3 +877,17 @@ including cash. Directly held US securities assume investor-level withholding
 credit in taxable accounts; Canadian wrappers retain fund-level withholding drag
 in every account. Verify whether fund-level costs are already embedded in the
 return series before interpreting estimates.
+
+### 2026 — Tracking error silently aligned mismatched return dates
+
+- Equal-length return inputs could have different date indexes. Pandas then
+  silently aligned only overlapping labels, producing a plausible statistic
+  for a different sample; multi-column inputs also silently used column one.
+- `tracking_error` requires matching, unique indexes in the same order and
+  exactly one column per input. It excludes non-finite observations pairwise,
+  requires two finite pairs, and rejects nonpositive annualization frequency.
+  Callers must align dates explicitly before invoking it.
+- Regression tests: `tests/test_metrics.py` tracking-error alignment and
+  boundary cases. Related subtraction search: `rg 'returns_a\s*-\s*returns_b|iloc\[:,\s*0\].*[-+]' src/pysharpe`.
+  The rolling comparison path aligns prices upstream; its missing-price
+  temporal semantics are a separate investigation.
