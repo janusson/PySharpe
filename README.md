@@ -18,6 +18,8 @@ broad-market ETFs. It provides data inspection, portfolio analytics, and
 experimental research tools. Results depend on their data and assumptions;
 they are not investment advice or predictions of future returns.
 
+**Educational and research use; not financial advice.**
+
 ## Quickstart
 
 ```bash
