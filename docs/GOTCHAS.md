@@ -1,5 +1,35 @@
 # Gotchas
 
+### 2026 — Eager heavy dependencies in `optimization/__init__.py` and untyped error traces in CLI/dashboard
+
+- **Symptom**: `pysharpe --help` or lightweight CLI commands suffered noticeable startup
+  latency and leaked third-party migration/convergence warnings (`arviz.MigrationWarning`,
+  statsmodels). On bad inputs, missing files, or validation failures, CLI and dashboard
+  exposed raw Python tracebacks and Streamlit exception dumps instead of actionable
+  remediation instructions.
+- **Root cause**:
+  1. `src/pysharpe/config.py` imports `tax_location` from `pysharpe.optimization`.
+     `optimization/__init__.py` eagerly imported `BayesianOptimizer`, triggering imports of
+     PyMC, ArviZ, and PyTensor C-compilation on every single `import pysharpe` or CLI command.
+  2. CLI commands and Streamlit dashboard lacked centralized actionable error formatting
+     and allowed uncaught domain exceptions and OS/value errors to dump raw tracebacks.
+- **Fix**:
+  1. Converted `BayesianOptimizer` to a lazy export via `__getattr__` in
+     `pysharpe/optimization/__init__.py` and `pysharpe/cli.py`.
+  2. Added early warning suppression filters for `arviz.*` and `statsmodels.*` in
+     `pysharpe/__init__.py`, `pysharpe/cli.py`, and `app.py`.
+  3. Added `suggest_remedy(exc)` and `format_actionable_error(exc, prefix=...)` in
+     `pysharpe/exceptions.py` to map domain errors (`DataIngestionError`,
+     `DataValidationError`, `ExecutionConfigError`, `PySharpeError`) and standard errors
+     (`FileNotFoundError`, `OSError`, `ValueError`, `KeyError`, `TypeError`) into clear,
+     human-readable suggestions (`Error: ...\nSuggested action: ...`).
+  4. Wrapped CLI command execution in `main()` to print formatted actionable errors and
+     return exit code 1 (with `--debug` flag to opt into tracebacks).
+  5. Implemented `render_app_error()` in `app.py` using `st.error()` without raw exception dumps.
+- **Regression tests**: `tests/test_error_ux.py`, `tests/test_cli.py`, `tests/test_app_streamlit.py`.
+
+---
+
 ### 2026 — Carried walk-forward transitions must solve self-financing post-fee turnover
 
 - Symptom: `HistoricalBacktester(..., initial_shares=...)` broke dollar

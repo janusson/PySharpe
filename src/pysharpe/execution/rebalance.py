@@ -2086,7 +2086,9 @@ def run_rebalance_cli(
         ValueError,
         PySharpeError,
     ) as exc:
-        print(f"Error: {exc}")
+        from pysharpe.exceptions import format_actionable_error
+
+        print(format_actionable_error(exc))
         return 1
 
     print(format_rebalance_plan(plan, include_zero_buys=args.include_zero_buys))

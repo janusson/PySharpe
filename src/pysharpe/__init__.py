@@ -8,6 +8,7 @@ imports between top-level modules.
 
 from __future__ import annotations
 
+import warnings
 from importlib import import_module
 from importlib.metadata import version as _distribution_version
 from pathlib import Path
@@ -21,6 +22,10 @@ from .config import (  # noqa: F401 — used via _CONFIG_EXPORTS
     calculate_withholding_tax_rate,
     get_settings,
 )
+
+# Suppress noisy third-party warnings (ArviZ migration notice, statsmodels convergence)
+warnings.filterwarnings("ignore", module="arviz.*")
+warnings.filterwarnings("ignore", module="statsmodels.*")
 
 _CONFIG_EXPORTS: tuple[str, ...] = (
     "AccountType",
@@ -68,6 +73,8 @@ _EXPORT_MAP: dict[str, tuple[str, str]] = {
     "DataIngestionError": ("pysharpe.exceptions", "DataIngestionError"),
     "DataValidationError": ("pysharpe.exceptions", "DataValidationError"),
     "ExecutionConfigError": ("pysharpe.exceptions", "ExecutionConfigError"),
+    "format_actionable_error": ("pysharpe.exceptions", "format_actionable_error"),
+    "suggest_remedy": ("pysharpe.exceptions", "suggest_remedy"),
     # Holdings interop (vendor-neutral snapshot import)
     "HoldingsSnapshot": ("pysharpe.data.interop", "HoldingsSnapshot"),
     "Position": ("pysharpe.data.interop", "Position"),
@@ -506,6 +513,8 @@ if TYPE_CHECKING:  # pragma: no cover - import for static analysis only
         DataValidationError,
         ExecutionConfigError,
         PySharpeError,
+        format_actionable_error,
+        suggest_remedy,
     )
     from pysharpe.execution.allocator import (  # noqa: F401
         AllocationConfig,
