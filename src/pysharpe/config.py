@@ -12,6 +12,7 @@ from pathlib import Path
 from pysharpe.optimization.tax_location import (
     AccountType,
     TaxProfile,
+    _classify_account,
     _normalize_account,
 )
 
@@ -56,7 +57,10 @@ class ExecutionConfig:
     @property
     def tax_drag_applies(self) -> bool:
         """Return True when the account type triggers US withholding-tax drag."""
-        return self.account_type.upper().strip() in {"TFSA", "FHSA"}
+        return _classify_account(self.account_type) in {
+            AccountType.TFSA,
+            AccountType.FHSA,
+        }
 
     @property
     def fx_fee_decimal(self) -> float:

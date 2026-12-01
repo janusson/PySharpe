@@ -13,14 +13,17 @@
   `cash_flow_rebalance._is_taxable`). An unclassified label is silently neither
   taxable nor sheltered, so the guardrail stops checking that account instead
   of failing loudly.
-- Fix: one pair of module-level label sets (`_TAXABLE_ACCOUNT_LABELS`,
-  `_TAX_SHELTERED_ACCOUNT_LABELS`) built from `AccountType` values plus the
-  documented aliases; both properties classify through them.
-- Guard: `tests/test_tax_compliance.py::TestTransactionRecord::test_account_classification_covers_every_account_type`
+- Fix: `tax_location._classify_account` is the single classifier (aliases in
+  `_ACCOUNT_LABEL_ALIASES`, non-raising, `None` for unknown); `_normalize_account`
+  wraps it and raises. `config`, `analysis.xray`, `execution.rebalance`,
+  `execution.cash_flow_rebalance`, and the guardrail all resolve through it.
+- Guard: `tests/test_tax_location.py::TestAccountLabelAgreement` asserts the
+  callers agree on every canonical label and taxable alias, and
+  `tests/test_tax_compliance.py::TestTransactionRecord::test_account_classification_covers_every_account_type`
   asserts every `AccountType` member classifies as exactly one wrapper class, so
   adding an enum member fails the suite until it is classified deliberately.
-  Any new module that classifies raw account labels must reuse or extend these
-  sets rather than defining a fourth alias table.
+  Any new module that classifies raw account labels must call
+  `_classify_account` rather than defining another alias table.
 - Regression tests: `test_superficial_loss_rrif_buy_after_loss_sale`,
   `test_taxable_alias_sell_is_checked_for_superficial_loss`,
   `test_every_registered_account_type_is_tax_sheltered`,

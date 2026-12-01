@@ -23,6 +23,7 @@ from pysharpe.optimization.tax_location import (
     AssetLocationEngine,
     AssetTaxCharacteristics,
     TaxProfile,
+    _classify_account,
 )
 
 if TYPE_CHECKING:
@@ -135,15 +136,8 @@ def _compute_drift_bps(
 def _is_taxable(account: str | AccountType) -> bool:
     """Return ``True`` when the account is Non‑Registered (taxable)."""
     if isinstance(account, AccountType):
-        return account == AccountType.NON_REG
-    return account.upper().strip() in {
-        "NON_REG",
-        "NON-REG",
-        "TAXABLE",
-        "MARGIN",
-        "CASH",
-        "UNREGISTERED",
-    }
+        return account is AccountType.NON_REG
+    return _classify_account(account) is AccountType.NON_REG
 
 
 def _determine_optimal_account(
