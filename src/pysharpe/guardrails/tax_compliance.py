@@ -2,8 +2,9 @@
 
 Provides ACB tracking with commission support for Non-Registered accounts and
 a ``SuperficialLossGuardrail`` that validates proposed trade slates against
-the CRA superficial loss rules across TFSA, RRSP, and Non-Registered account
-wrappers per ITA s. 54 (superficial loss definition).
+the CRA superficial loss rules across registered wrappers (TFSA, FHSA, RRSP,
+LIRA, RRIF, RESP) and Non-Registered accounts per ITA s. 54 (superficial loss
+definition).
 
 Key Concepts
 ------------
@@ -34,6 +35,7 @@ from datetime import date, timedelta
 from typing import Any
 
 from pysharpe.execution.tax_tracker import ACBPosition
+from pysharpe.optimization.tax_location import AccountType
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +84,42 @@ def build_default_identical_map() -> dict[str, frozenset[str]]:
         Ticker → frozen set of ticker strings considered identical property.
     """
     return {k: frozenset(v) for k, v in _DEFAULT_IDENTICAL_MAP.items()}
+
+
+# ---------------------------------------------------------------------------
+# Account-wrapper classification
+# ---------------------------------------------------------------------------
+
+# A superficial loss is denied when identical property is acquired in *any*
+# account, but the consequence differs by wrapper: a registered purchase
+# permanently denies the loss, while a taxable purchase adds the denied loss to
+# the replacement shares' ACB (handled by the ACB tracker, not by re-routing).
+# Both sets must cover every ``AccountType`` member plus the labels other
+# PySharpe modules accept for the same wrappers; a missing label silently
+# disables the guardrail for that account.
+_TAXABLE_ACCOUNT_LABELS: frozenset[str] = frozenset(
+    {
+        AccountType.NON_REG.value,
+        "NON-REG",
+        "NONREG",
+        "TAXABLE",
+        "MARGIN",
+        "CASH",
+        "UNREGISTERED",
+    }
+)
+_TAX_SHELTERED_ACCOUNT_LABELS: frozenset[str] = frozenset(
+    {
+        AccountType.TFSA.value,
+        AccountType.FHSA.value,
+        AccountType.RRSP.value,
+        AccountType.LIRA.value,
+        AccountType.RRIF.value,
+        # RESP income is tax-deferred inside the plan; ``AccountType`` has no
+        # RESP member because the tax engine models only retirement wrappers.
+        "RESP",
+    }
+)
 
 
 # ---------------------------------------------------------------------------
@@ -143,18 +181,12 @@ class TransactionRecord:
     @property
     def is_tax_sheltered(self) -> bool:
         """True if this trade occurred in a registered (sheltered) account."""
-        return self.account_type.upper() in {"TFSA", "RRSP", "FHSA", "RESP", "LIRA"}
+        return self.account_type.upper().strip() in _TAX_SHELTERED_ACCOUNT_LABELS
 
     @property
     def is_non_reg(self) -> bool:
         """True if this trade occurred in a Non-Registered (taxable) account."""
-        return self.account_type.upper() in {
-            "NON_REG",
-            "NON-REG",
-            "NONREG",
-            "MARGIN",
-            "CASH",
-        }
+        return self.account_type.upper().strip() in _TAXABLE_ACCOUNT_LABELS
 
 
 @dataclass(frozen=True)

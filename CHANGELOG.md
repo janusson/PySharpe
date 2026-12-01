@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Superficial-loss guardrail covers every account wrapper.**
+  `TransactionRecord.is_tax_sheltered` / `is_non_reg` classified account labels
+  from hand-written lists that omitted RRIF and the taxable aliases (`Taxable`,
+  `Unregistered`) accepted elsewhere in PySharpe, so a Non-Registered loss sale
+  paired with an identical-property purchase in an RRIF — or a sale labelled
+  with an alias — reported no violation. Classification now derives from
+  `AccountType` plus those documented aliases, and a test fails if a new account
+  type is left unclassified.
+
 - **Portfolio X-ray.** `portfolio_xray` reports what a holdings snapshot implies
   rather than what happened: identical exposure across accounts (using the same
   map that drives superficial-loss compliance), concentration and effective

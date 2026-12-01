@@ -1,5 +1,31 @@
 # Gotchas
 
+### 2026 — Superficial-loss guardrail skipped RRIF and taxable-label aliases
+
+- Symptom: a Non-Registered sale at a loss followed by an identical-property
+  purchase inside an **RRIF** produced no violation, even though a registered
+  purchase denies the loss exactly like an RRSP purchase. A loss sale labelled
+  `Taxable` or `Unregistered` was skipped the same way.
+- Root cause: `TransactionRecord.is_tax_sheltered` / `is_non_reg` carried their
+  own hand-written label sets. They had drifted from `AccountType` (RRIF, a
+  first-class enum member since the income-tax work, was missing) and from the
+  taxable aliases other modules accept (`_normalize_account`, `xray`,
+  `cash_flow_rebalance._is_taxable`). An unclassified label is silently neither
+  taxable nor sheltered, so the guardrail stops checking that account instead
+  of failing loudly.
+- Fix: one pair of module-level label sets (`_TAXABLE_ACCOUNT_LABELS`,
+  `_TAX_SHELTERED_ACCOUNT_LABELS`) built from `AccountType` values plus the
+  documented aliases; both properties classify through them.
+- Guard: `tests/test_tax_compliance.py::TestTransactionRecord::test_account_classification_covers_every_account_type`
+  asserts every `AccountType` member classifies as exactly one wrapper class, so
+  adding an enum member fails the suite until it is classified deliberately.
+  Any new module that classifies raw account labels must reuse or extend these
+  sets rather than defining a fourth alias table.
+- Regression tests: `test_superficial_loss_rrif_buy_after_loss_sale`,
+  `test_taxable_alias_sell_is_checked_for_superficial_loss`,
+  `test_every_registered_account_type_is_tax_sheltered`,
+  `test_taxable_account_labels_are_non_registered`.
+
 ### 2026 — Carried walk-forward transitions must solve self-financing post-fee turnover
 
 - Symptom: `HistoricalBacktester(..., initial_shares=...)` broke dollar
