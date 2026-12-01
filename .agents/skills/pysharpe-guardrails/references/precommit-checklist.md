@@ -18,10 +18,15 @@ Storing as percentage points leads to double-division bugs (see gotchas).
 
 ## 2. No .bfill() on Time-Series Data
 
-**Check**: `grep -rn 'bfill()' src/pysharpe/ --include='*.py'` must return zero results.
+**Check**: `grep -rnE '\.[[:space:]]*bfill\(' src/pysharpe/ --include='*.py'` must
+return zero results. The pattern matches the *method call*; prose that names the
+prohibited call (e.g. "nothing is backfilled, consistent with the no-`bfill()`
+rule") is documentation, not a violation.
 
 **Rationale**: Backfilling creates lookahead bias — future data leaks into
-historical positions, inflating backtest performance.
+historical positions, inflating backtest performance. Forward-fill alone is not
+a staleness policy either: bound it (see `max_fx_staleness_days`) or exclude the
+row, and test prefix invariance per `AGENTS.md`.
 
 ---
 
