@@ -90,29 +90,52 @@ def _normalize_return_basis(
         ) from exc
 
 
+#: Single source of truth for the account labels PySharpe accepts. Every
+#: module that classifies a raw label (``config``, ``analysis.xray``,
+#: ``execution.rebalance``, ``execution.cash_flow_rebalance``, ``guardrails``)
+#: resolves it through :func:`_classify_account`, so the accepted spellings
+#: cannot drift apart and silently disable a caller.
+_ACCOUNT_LABEL_ALIASES: dict[str, AccountType] = {
+    "NON-REG": AccountType.NON_REG,
+    "NONREG": AccountType.NON_REG,
+    "TAXABLE": AccountType.NON_REG,
+    "MARGIN": AccountType.NON_REG,
+    "CASH": AccountType.NON_REG,
+    "UNREGISTERED": AccountType.NON_REG,
+}
+
+
+def _classify_account(account: str) -> AccountType | None:
+    """Resolve an account label to an ``AccountType``; ``None`` when unknown.
+
+    Non-raising on purpose: callers that accept user-supplied labels (holdings
+    CSVs, ``ExecutionConfig``, trade records) must be able to ask "is this
+    account taxable/sheltered?" without failing, while
+    :func:`_normalize_account` enforces strictness for tax computation.
+
+    Args:
+        account: Account label, e.g. ``"TFSA"``, ``"Non-Reg"``, ``"RRIF"``.
+
+    Returns:
+        The matching :class:`AccountType`, or ``None`` for an unknown label.
+    """
+    upper = account.strip().upper()
+    try:
+        return AccountType(upper)
+    except ValueError:
+        return _ACCOUNT_LABEL_ALIASES.get(upper)
+
+
 def _normalize_account(account: str) -> AccountType:
     """Normalize an account label string to an ``AccountType`` enum member.
 
     Handles common aliases such as ``"Non-Reg"``, ``"Taxable"``, ``"Margin"``.
     Unknown labels raise DataValidationError.
     """
-    upper = account.upper().strip()
-    aliases: dict[str, AccountType] = {
-        "NON-REG": AccountType.NON_REG,
-        "NON_REG": AccountType.NON_REG,
-        "TAXABLE": AccountType.NON_REG,
-        "MARGIN": AccountType.NON_REG,
-        "CASH": AccountType.NON_REG,
-        "UNREGISTERED": AccountType.NON_REG,
-    }
-    try:
-        return AccountType(upper)
-    except ValueError:
-        if upper in aliases:
-            return aliases[upper]
-        raise DataValidationError(
-            f"Unknown account classification {account!r}"
-        ) from None
+    resolved = _classify_account(account)
+    if resolved is None:
+        raise DataValidationError(f"Unknown account classification {account!r}")
+    return resolved
 
 
 # ---------------------------------------------------------------------------

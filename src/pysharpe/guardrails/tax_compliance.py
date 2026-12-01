@@ -35,7 +35,7 @@ from datetime import date, timedelta
 from typing import Any
 
 from pysharpe.execution.tax_tracker import ACBPosition
-from pysharpe.optimization.tax_location import AccountType
+from pysharpe.optimization.tax_location import AccountType, _classify_account
 
 logger = logging.getLogger(__name__)
 
@@ -94,32 +94,9 @@ def build_default_identical_map() -> dict[str, frozenset[str]]:
 # account, but the consequence differs by wrapper: a registered purchase
 # permanently denies the loss, while a taxable purchase adds the denied loss to
 # the replacement shares' ACB (handled by the ACB tracker, not by re-routing).
-# Both sets must cover every ``AccountType`` member plus the labels other
-# PySharpe modules accept for the same wrappers; a missing label silently
-# disables the guardrail for that account.
-_TAXABLE_ACCOUNT_LABELS: frozenset[str] = frozenset(
-    {
-        AccountType.NON_REG.value,
-        "NON-REG",
-        "NONREG",
-        "TAXABLE",
-        "MARGIN",
-        "CASH",
-        "UNREGISTERED",
-    }
-)
-_TAX_SHELTERED_ACCOUNT_LABELS: frozenset[str] = frozenset(
-    {
-        AccountType.TFSA.value,
-        AccountType.FHSA.value,
-        AccountType.RRSP.value,
-        AccountType.LIRA.value,
-        AccountType.RRIF.value,
-        # RESP income is tax-deferred inside the plan; ``AccountType`` has no
-        # RESP member because the tax engine models only retirement wrappers.
-        "RESP",
-    }
-)
+# Both properties resolve through ``tax_location._classify_account`` so their
+# wrappers cannot drift from the labels the rest of PySharpe accepts.
+_RESP_LABEL: str = "RESP"
 
 
 # ---------------------------------------------------------------------------
@@ -181,12 +158,17 @@ class TransactionRecord:
     @property
     def is_tax_sheltered(self) -> bool:
         """True if this trade occurred in a registered (sheltered) account."""
-        return self.account_type.upper().strip() in _TAX_SHELTERED_ACCOUNT_LABELS
+        resolved = _classify_account(self.account_type)
+        if resolved is not None:
+            return resolved is not AccountType.NON_REG
+        # RESP income is tax-deferred inside the plan; ``AccountType`` has no
+        # RESP member because the tax engine models retirement wrappers only.
+        return self.account_type.strip().upper() == _RESP_LABEL
 
     @property
     def is_non_reg(self) -> bool:
         """True if this trade occurred in a Non-Registered (taxable) account."""
-        return self.account_type.upper().strip() in _TAXABLE_ACCOUNT_LABELS
+        return _classify_account(self.account_type) is AccountType.NON_REG
 
 
 @dataclass(frozen=True)

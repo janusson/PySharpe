@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **One account-label classifier.** `tax_location._classify_account` is now the
+  single place that maps an account label (`"TFSA"`, `"Non-Reg"`, `"RRIF"`,
+  `"Unregistered"`, ...) to an `AccountType`, with `_normalize_account` keeping
+  the strict, raising contract for tax computation. `ExecutionConfig`,
+  `analysis.xray`, `rebalance`, `cash_flow_rebalance`, and the superficial-loss
+  guardrail all resolve through it, replacing four hand-written alias tables
+  that had drifted apart. `"NonReg"` is now accepted consistently as taxable.
+
 - **Superficial-loss guardrail covers every account wrapper.**
   `TransactionRecord.is_tax_sheltered` / `is_non_reg` classified account labels
   from hand-written lists that omitted RRIF and the taxable aliases (`Taxable`,
