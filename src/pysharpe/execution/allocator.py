@@ -92,10 +92,22 @@ class AllocationConfig:
             object.__setattr__(
                 self, "weight_tax_efficiency", self.weight_capital_efficiency
             )
-        if self.account_room and not self.available_contribution_room:
-            object.__setattr__(
-                self, "available_contribution_room", dict(self.account_room)
-            )
+
+        # Safely cast string keys to AccountType enums
+        raw_room = self.available_contribution_room or self.account_room
+        if raw_room:
+            normalized_room = {}
+            for k, v in raw_room.items():
+                if isinstance(k, AccountType):
+                    normalized_room[k] = float(v)
+                else:
+                    try:
+                        normalized_room[AccountType(str(k).upper().strip())] = float(v)
+                    except ValueError:
+                        pass
+            object.__setattr__(self, "available_contribution_room", normalized_room)
+        else:
+            object.__setattr__(self, "available_contribution_room", {})
 
 
 # ---------------------------------------------------------------------------
