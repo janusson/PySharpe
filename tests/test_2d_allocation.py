@@ -35,6 +35,7 @@ import pandas as pd
 import pytest
 
 from pysharpe.config import AccountType
+from pysharpe.exceptions import DataValidationError
 from pysharpe.execution.allocator import (
     AllocationConfig,
     _append_overflow_row,
@@ -753,9 +754,12 @@ class TestResolveAccount:
         row = pd.Series({"target_account": "  RRSP  "})
         assert _resolve_account(row) == AccountType.RRSP
 
-    def test_invalid_returns_none(self) -> None:
+    def test_invalid_label_is_rejected(self) -> None:
+        # Previously None, which the allocator treated as unlimited NON_REG
+        # room and so bypassed registered-room caps.
         row = pd.Series({"target_account": "INVALID"})
-        assert _resolve_account(row) is None
+        with pytest.raises(DataValidationError):
+            _resolve_account(row)
 
     def test_nan_returns_none(self) -> None:
         row = pd.Series({"target_account": np.nan})

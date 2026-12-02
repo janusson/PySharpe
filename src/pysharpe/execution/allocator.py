@@ -8,17 +8,20 @@ with on-the-fly opportunity-score recalculation.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 import pandas as pd
 
 from pysharpe.config import AccountType, TaxProfile
+from pysharpe.exceptions import DataValidationError
 from pysharpe.optimization.tax_location import (
     AssetLocationEngine,
     AssetTaxCharacteristics,
+    _normalize_account,
 )
 
 if TYPE_CHECKING:
@@ -92,10 +95,44 @@ class AllocationConfig:
             object.__setattr__(
                 self, "weight_tax_efficiency", self.weight_capital_efficiency
             )
-        if self.account_room and not self.available_contribution_room:
-            object.__setattr__(
-                self, "available_contribution_room", dict(self.account_room)
+        # Both room fields are normalised through the single account
+        # classifier.  Unknown labels, negative or non-finite amounts, and
+        # labels that collide after normalisation are rejected rather than
+        # silently dropped (a dropped label would mean unlimited room).
+        primary = _normalize_room(self.available_contribution_room)
+        legacy = _normalize_room(self.account_room)
+        if primary and legacy and primary != legacy:
+            raise DataValidationError(
+                "available_contribution_room and account_room disagree; "
+                "supply only one."
             )
+        object.__setattr__(self, "available_contribution_room", primary or legacy)
+        object.__setattr__(self, "account_room", legacy or primary)
+
+
+def _normalize_room(raw: Mapping[Any, Any] | None) -> dict[AccountType, float]:
+    """Resolve a contribution-room mapping to ``{AccountType: dollars}``."""
+    out: dict[AccountType, float] = {}
+    for label, amount in (raw or {}).items():
+        acct = label if isinstance(label, AccountType) else _normalize_account(label)
+        try:
+            value = float(amount)
+        except (TypeError, ValueError) as exc:
+            raise DataValidationError(
+                f"Contribution room for {label!r} is not numeric: {amount!r}"
+            ) from exc
+        if not np.isfinite(value) or value < 0:
+            raise DataValidationError(
+                f"Contribution room for {label!r} must be finite and >= 0; "
+                f"got {amount!r}"
+            )
+        if acct in out:
+            raise DataValidationError(
+                f"Ambiguous contribution room: multiple entries resolve to "
+                f"{acct.value}."
+            )
+        out[acct] = value
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -369,9 +406,14 @@ def allocate_contribution(
     df["allocation_rank"] = df["recommended_allocation"].rank(
         ascending=False, method="min"
     )
-    return df.sort_values("recommended_allocation", ascending=False).reset_index(
-        drop=True
+    out = df.sort_values(
+        "recommended_allocation", ascending=False, kind="stable"
+    ).reset_index(drop=True)
+    # Explicit reconciliation: sum(recommended) + unallocated == contribution.
+    out.attrs["unallocated_cash"] = float(
+        contribution_dollars - out["recommended_allocation"].sum()
     )
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -380,13 +422,15 @@ def allocate_contribution(
 
 
 def _resolve_account(row: pd.Series) -> AccountType | None:
+    """Resolve a row's ``target_account``; missing means unspecified (None).
+
+    A present but unrecognised label raises: treating it as NON_REG would
+    bypass the registered-room cap.
+    """
     raw = row.get("target_account")
     if raw is None or (isinstance(raw, float) and np.isnan(raw)):
         return None
-    try:
-        return AccountType(str(raw).upper().strip())
-    except ValueError:
-        return None
+    return _normalize_account(str(raw))
 
 
 def _deployable_needs(
@@ -399,7 +443,8 @@ def _deployable_needs(
     Rows whose raw need does not reach ``min_allocation_dollars`` are not
     funded; the survivors are re-normalised so the whole contribution is
     deployed.  When no row clears the threshold the largest need receives the
-    entire contribution.  Applying this before room caps keeps the cap
+    entire contribution if that single order meets the minimum; otherwise
+    nothing is funded and the cash is reported as unallocated.  Applying this before room caps keeps the cap
     arithmetic authoritative.
     """
     need = df["raw_allocation"].fillna(0.0).astype(float)
@@ -408,7 +453,8 @@ def _deployable_needs(
         return kept / kept.sum() * contribution_dollars
 
     funded = pd.Series(0.0, index=df.index)
-    funded.at[need.idxmax()] = contribution_dollars
+    if contribution_dollars >= config.min_allocation_dollars:
+        funded.at[need.idxmax()] = contribution_dollars
     return funded
 
 
@@ -466,8 +512,7 @@ def _allocate_with_dynamic_reroute(
         if unprocessed.empty:
             break
 
-        unprocessed = unprocessed.sort_values("opportunity_score", ascending=False)
-        top_idx = unprocessed.index[0]
+        top_idx = _next_row_index(unprocessed)
         row = df.loc[top_idx]
         raw = float(amounts.get(top_idx, 0.0))
 
@@ -488,57 +533,72 @@ def _allocate_with_dynamic_reroute(
 
         # ---- Tax-advantaged account — enforce room cap ----
         remaining = room.get(acct, 0.0)
+        min_alloc = config.min_allocation_dollars
 
         if remaining >= raw:
             # Full allocation within remaining room
             df.at[top_idx, "recommended_allocation"] = raw
             room[acct] = remaining - raw
             processed.add(top_idx)
+            continue
 
-        elif remaining > 0:
-            # Partial fill — the portion beyond room spills to a new NON_REG row
-            df.at[top_idx, "recommended_allocation"] = remaining
-            overflow = raw - remaining
-            df.at[top_idx, "spillover_allocation"] = overflow
-            df.at[top_idx, "spillover_account"] = AccountType.NON_REG.value
+        # Room is short.  Split only if BOTH pieces are real orders; a
+        # sub-minimum fragment on either side would breach the minimum-order
+        # policy, so the whole amount goes to NON_REG and room is untouched.
+        overflow = raw - remaining
+        if remaining >= min_alloc and remaining > 0 and overflow >= min_alloc:
+            registered = remaining
             room[acct] = 0.0
-            processed.add(top_idx)
-
-            _append_overflow_row(
-                df, next_idx, row, overflow, ticker, config, engine, chars
-            )
-            amounts[next_idx] = overflow
-            next_idx += 1
-
-            logger.info(
-                "%s: %s room exhausted (allocated $%.2f of $%.2f). $%.2f spills to %s.",
-                ticker,
-                acct.value,
-                remaining,
-                raw,
-                overflow,
-                AccountType.NON_REG.value,
-            )
-
         else:
-            # No room at all — entire amount spills to a new NON_REG row
-            df.at[top_idx, "recommended_allocation"] = 0.0
-            df.at[top_idx, "spillover_allocation"] = raw
-            df.at[top_idx, "spillover_account"] = AccountType.NON_REG.value
-            room[acct] = 0.0
-            processed.add(top_idx)
+            registered = 0.0
+            overflow = raw
 
-            _append_overflow_row(df, next_idx, row, raw, ticker, config, engine, chars)
-            amounts[next_idx] = raw
-            next_idx += 1
+        df.at[top_idx, "recommended_allocation"] = registered
+        df.at[top_idx, "spillover_allocation"] = overflow
+        df.at[top_idx, "spillover_account"] = AccountType.NON_REG.value
+        processed.add(top_idx)
 
-            logger.debug(
-                "%s: %s has no remaining room — $%.2f spills to %s.",
-                ticker,
-                acct.value,
-                raw,
-                AccountType.NON_REG.value,
-            )
+        _append_overflow_row(df, next_idx, row, overflow, ticker, config, engine, chars)
+        amounts[next_idx] = overflow
+        next_idx += 1
+
+        logger.info(
+            "%s: %s room $%.2f < need $%.2f. $%.2f funded in %s, $%.2f spills to %s.",
+            ticker,
+            acct.value,
+            remaining,
+            raw,
+            registered,
+            acct.value,
+            overflow,
+            AccountType.NON_REG.value,
+        )
+
+
+def _next_row_index(unprocessed: pd.DataFrame) -> Any:
+    """Highest opportunity score first; ties broken by (ticker, account, index).
+
+    The tie-break depends only on row content, so the result is independent of
+    input row order.
+    """
+    frame = pd.DataFrame(
+        {
+            "score": unprocessed["opportunity_score"].astype(float),
+            "ticker": unprocessed["ticker"].astype(str)
+            if "ticker" in unprocessed.columns
+            else unprocessed.index.astype(str),
+            "account": unprocessed["target_account"].astype(str)
+            if "target_account" in unprocessed.columns
+            else "",
+        },
+        index=unprocessed.index,
+    )
+    ordered = frame.sort_values(
+        ["score", "ticker", "account"],
+        ascending=[False, True, True],
+        kind="stable",
+    )
+    return ordered.index[0]
 
 
 def _append_overflow_row(
