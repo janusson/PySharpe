@@ -1,5 +1,34 @@
 # Gotchas
 
+### 2026 — Superficial-loss guardrail skipped RRIF and taxable-label aliases
+
+- Symptom: a Non-Registered sale at a loss followed by an identical-property
+  purchase inside an **RRIF** produced no violation, even though a registered
+  purchase denies the loss exactly like an RRSP purchase. A loss sale labelled
+  `Taxable` or `Unregistered` was skipped the same way.
+- Root cause: `TransactionRecord.is_tax_sheltered` / `is_non_reg` carried their
+  own hand-written label sets. They had drifted from `AccountType` (RRIF, a
+  first-class enum member since the income-tax work, was missing) and from the
+  taxable aliases other modules accept (`_normalize_account`, `xray`,
+  `cash_flow_rebalance._is_taxable`). An unclassified label is silently neither
+  taxable nor sheltered, so the guardrail stops checking that account instead
+  of failing loudly.
+- Fix: `tax_location._classify_account` is the single classifier (aliases in
+  `_ACCOUNT_LABEL_ALIASES`, non-raising, `None` for unknown); `_normalize_account`
+  wraps it and raises. `config`, `analysis.xray`, `execution.rebalance`,
+  `execution.cash_flow_rebalance`, and the guardrail all resolve through it.
+- Guard: `tests/test_tax_location.py::TestAccountLabelAgreement` asserts the
+  callers agree on every canonical label and taxable alias, and
+  `tests/test_tax_compliance.py::TestTransactionRecord::test_account_classification_covers_every_account_type`
+  asserts every `AccountType` member classifies as exactly one wrapper class, so
+  adding an enum member fails the suite until it is classified deliberately.
+  Any new module that classifies raw account labels must call
+  `_classify_account` rather than defining another alias table.
+- Regression tests: `test_superficial_loss_rrif_buy_after_loss_sale`,
+  `test_taxable_alias_sell_is_checked_for_superficial_loss`,
+  `test_every_registered_account_type_is_tax_sheltered`,
+  `test_taxable_account_labels_are_non_registered`.
+
 ### 2026 — Carried walk-forward transitions must solve self-financing post-fee turnover
 
 - Symptom: `HistoricalBacktester(..., initial_shares=...)` broke dollar

@@ -18,6 +18,7 @@ from pysharpe.guardrails.tax_compliance import (
     TransactionRecord,
     build_default_identical_map,
 )
+from pysharpe.optimization.tax_location import AccountType
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -366,6 +367,28 @@ class TestSuperficialLossDetection:
         sell = _sell("VFV.TO", _d(0), price=90.0, acb_per_share=100.0)
 
         violations = guardrail.detect_violations([sell])
+        assert len(violations) == 1
+
+    def test_superficial_loss_rrif_buy_after_loss_sale(self):
+        """A purchase inside a RRIF denies the loss exactly like an RRSP buy."""
+        guardrail = SuperficialLossGuardrail()
+        sell = _sell("VFV.TO", _d(0), price=90.0, acb_per_share=100.0)
+        buy = _buy("VFV.TO", _d(5), account="RRIF")
+
+        violations = guardrail.detect_violations([sell, buy])
+        assert len(violations) == 1
+        assert violations[0].conflicting_buy.account_type == "RRIF"
+        assert violations[0].days_delta == 5
+
+    def test_taxable_alias_sell_is_checked_for_superficial_loss(self):
+        """A taxable sale labelled ``Unregistered`` is still a taxable sale."""
+        guardrail = SuperficialLossGuardrail()
+        sell = _sell(
+            "VFV.TO", _d(0), price=90.0, acb_per_share=100.0, account="Unregistered"
+        )
+        buy = _buy("VFV.TO", _d(5), account="TFSA")
+
+        violations = guardrail.detect_violations([sell, buy])
         assert len(violations) == 1
 
     def test_historical_sell_proposed_buy_violation(self):
@@ -718,6 +741,38 @@ class TestTransactionRecord:
     def test_is_non_reg(self):
         assert _buy("VFV.TO", _d(0), account="NON_REG").is_non_reg
         assert not _buy("VFV.TO", _d(0), account="TFSA").is_non_reg
+
+    @pytest.mark.parametrize(
+        "account_type",
+        [member for member in AccountType if member is not AccountType.NON_REG],
+        ids=lambda member: member.value,
+    )
+    def test_every_registered_account_type_is_tax_sheltered(self, account_type):
+        """Registered wrappers are sheltered, including LIRA and RRIF.
+
+        RRIF is a first-class ``AccountType``; a purchase there after a loss
+        sale in a taxable account triggers the same denied loss as an RRSP
+        purchase, so the guardrail must not ignore it.
+        """
+        assert _buy("VFV.TO", _d(0), account=account_type.value).is_tax_sheltered
+
+    @pytest.mark.parametrize(
+        "label",
+        ["NON_REG", "Non-Reg", "NonReg", "Taxable", "Margin", "Cash", "Unregistered"],
+    )
+    def test_taxable_account_labels_are_non_registered(self, label):
+        """Every alias accepted as taxable elsewhere in PySharpe is taxable
+        here too; a missed alias silently disables the guardrail."""
+        record = _buy("VFV.TO", _d(0), account=label)
+        assert record.is_non_reg
+        assert not record.is_tax_sheltered
+
+    def test_account_classification_covers_every_account_type(self):
+        """Each canonical ``AccountType`` classifies as exactly one wrapper
+        class, so a new enum member cannot silently escape the guardrail."""
+        for member in AccountType:
+            record = _buy("VFV.TO", _d(0), account=member.value)
+            assert record.is_non_reg != record.is_tax_sheltered, member
 
 
 # ===========================================================================
