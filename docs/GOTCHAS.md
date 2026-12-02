@@ -1,5 +1,23 @@
 # Gotchas
 
+### 2026 — Sign checks alone admit non-finite snapshot numbers
+
+- Symptom: NaN and positive infinity in holdings exports passed sign-only
+  validation and reached snapshot valuation and rebalance inputs; supplied
+  cost basis also accepted either infinity.
+- Root cause: comparisons such as `quantity <= 0` and `amount < 0` are false
+  for NaN and do not reject positive infinity. `float()` parses these tokens.
+- Fix: `Position` and `HoldingsSnapshot` require finite numeric inputs before
+  applying their existing sign rules. Cost basis retains its unrestricted
+  finite sign domain and `None` means unknown. All supplied FX entries are
+  checked, including CAD and unused currencies.
+- Guard: pair sign checks with `math.isfinite` at numeric boundaries; parsing
+  a float alone is not validation. Do not infer unknown basis or missing FX.
+- Regression coverage: `tests/test_interop.py` (direct construction, explicit
+  and inferred CSV mappings, cash/FX arguments, valid boundaries and unknown
+  basis) and `tests/test_execution_rebalance.py`
+  (`test_rebalance_snapshot_csv_rejects_non_finite_before_plan`).
+
 ### 2026 — Carried walk-forward transitions must solve self-financing post-fee turnover
 
 - Symptom: `HistoricalBacktester(..., initial_shares=...)` broke dollar

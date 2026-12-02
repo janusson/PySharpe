@@ -1648,3 +1648,35 @@ def test_rebalance_main_rejects_bad_fx_flag(tmp_path, capsys):
     assert exit_code == 1
     assert captured.out.startswith("Error:")
     assert "CURRENCY=RATE" in captured.out
+
+
+@pytest.mark.parametrize("field", ["quantity", "price", "cost basis"])
+@pytest.mark.parametrize("value", ["NaN", "inf", "-inf"])
+def test_rebalance_snapshot_csv_rejects_non_finite_before_plan(
+    tmp_path, capsys, field, value
+):
+    cells = {"quantity": "1", "price": "100", "cost basis": "0"}
+    cells[field] = value
+    path = tmp_path / "invalid-snapshot.csv"
+    path.write_text(
+        "ticker,account,quantity,price,currency,cost basis\n"
+        f"VFV.TO,TFSA,{cells['quantity']},{cells['price']},CAD,{cells['cost basis']}\n",
+        encoding="utf-8",
+    )
+    exit_code = main(
+        [
+            "--snapshot-csv",
+            str(path),
+            "--weights",
+            '{"VFV.TO": 1.0}',
+            "--new-cash",
+            "100",
+        ]
+    )
+    output = capsys.readouterr().out
+    assert exit_code == 1
+    assert output.startswith("Error:")
+    assert "Row 1:" in output
+    assert field.replace(" ", "_") in output
+    assert "VFV.TO" in output
+    assert "Rebalance plan" not in output

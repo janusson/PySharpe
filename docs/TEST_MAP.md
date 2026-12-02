@@ -202,7 +202,8 @@ your change instead of the full suite every time.
 
 ## `test_interop.py`
 - `pysharpe.data.interop` (snapshot import, FX coverage, duplicate and
-  non-positive-row rejection, unknown cost basis, allocator/rebalance adapters)
+  non-positive-row rejection, finite position/cash/FX boundaries, unknown cost basis,
+  allocator/rebalance adapters)
 - `pysharpe.execution.cash_flow_rebalance` (`current_balances` contract)
 
 ## `test_reference_example.py`

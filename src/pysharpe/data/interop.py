@@ -50,6 +50,7 @@ convention accepted by :func:`pysharpe.execution.rebalance.build_rebalance_plan`
 from __future__ import annotations
 
 import logging
+import math
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -243,20 +244,21 @@ class Position:
     ticker
         Instrument identifier exactly as the exporting system reports it.
     quantity
-        Units held. Must be strictly positive.
+        Units held. Must be finite and strictly positive.
     price
-        Price per unit in *currency* at the snapshot date.
+        Finite, strictly positive price per unit in *currency* at the snapshot date.
     currency
         ISO 4217 code of *price*. Defaults to ``"CAD"``; case-insensitive.
     cost_basis_cad
-        CAD cost basis when the export provides one, otherwise ``None``.
+        Finite CAD cost basis of either sign when supplied, otherwise ``None``.
         ``None`` means *unknown* and is never treated as zero.
 
     Raises
     ------
     DataValidationError
-        If *quantity* or *price* is not strictly positive, or *ticker* or
-        *account* is blank.
+        If *quantity* or *price* is non-finite or not strictly positive,
+        a supplied *cost_basis_cad* is non-finite, or *ticker* or *account*
+        is blank.
     """
 
     account: str
@@ -273,14 +275,19 @@ class Position:
             raise DataValidationError(
                 f"Position ticker must be non-empty (account {self.account!r})."
             )
-        if self.quantity <= 0:
+        if not math.isfinite(self.quantity) or self.quantity <= 0:
             raise DataValidationError(
-                f"Position quantity must be strictly positive; got {self.quantity} "
+                f"Position quantity must be finite and strictly positive; got {self.quantity} "
                 f"for {self.ticker} in {self.account}."
             )
-        if self.price <= 0:
+        if not math.isfinite(self.price) or self.price <= 0:
             raise DataValidationError(
-                f"Position price must be strictly positive; got {self.price} "
+                f"Position price must be finite and strictly positive; got {self.price} "
+                f"for {self.ticker} in {self.account}."
+            )
+        if self.cost_basis_cad is not None and not math.isfinite(self.cost_basis_cad):
+            raise DataValidationError(
+                f"Position cost_basis_cad must be finite; got {self.cost_basis_cad} "
                 f"for {self.ticker} in {self.account}."
             )
         code = self.currency.strip().upper()
@@ -304,10 +311,10 @@ class HoldingsSnapshot:
         Security positions, at most one per ``(account, ticker)``.
     cash
         ``{account: {currency: amount}}`` settled cash. Amounts are not
-        converted until valuation.
+        converted until valuation. Each amount must be finite and non-negative.
     fx_rates
         ``{currency: CAD per unit}``. ``"CAD"`` is always 1.0 and does not
-        need an entry.
+        need an entry. Every supplied rate must be finite and strictly positive.
 
     Raises
     ------
@@ -343,19 +350,19 @@ class HoldingsSnapshot:
             )
 
         for currency, rate in self.fx_rates.items():
-            if rate <= 0:
+            if not math.isfinite(rate) or rate <= 0:
                 raise DataValidationError(
-                    f"FX rate for {currency!r} must be strictly positive; got {rate}."
+                    f"FX rate for {currency!r} must be finite and strictly positive; got {rate}."
                 )
 
         for account in self.cash:
             if not account.strip():
                 raise DataValidationError("Cash account label must be non-empty.")
             for currency, amount in self.cash[account].items():
-                if amount < 0:
+                if not math.isfinite(amount) or amount < 0:
                     raise DataValidationError(
                         f"Cash balance for {currency!r} in {account!r} must be "
-                        f"non-negative; got {amount}."
+                        f"finite and non-negative; got {amount}."
                     )
 
         # A snapshot that cannot be valued in CAD is not a usable snapshot, so

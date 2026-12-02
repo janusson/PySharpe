@@ -535,3 +535,104 @@ def test_negative_cash_is_rejected():
             positions=(Position("TFSA-A", "VFV.TO", 1, 100.0),),
             cash={"TFSA-A": {"CAD": -1.0}},
         )
+
+
+@pytest.mark.parametrize("field", ["quantity", "price", "cost_basis_cad"])
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), -float("inf")])
+def test_position_rejects_non_finite_numbers(field, value):
+    values = {"quantity": 1.0, "price": 100.0, "cost_basis_cad": None}
+    values[field] = value
+    with pytest.raises(DataValidationError, match=rf"{field}.*VFV.TO.*TFSA-A"):
+        Position("TFSA-A", "VFV.TO", **values)
+
+
+@pytest.mark.parametrize("field", ["quantity", "price"])
+@pytest.mark.parametrize("value", [0.0, -0.0, -1.0])
+def test_position_requires_strictly_positive_numbers(field, value):
+    values = {"quantity": 1.0, "price": 100.0}
+    values[field] = value
+    with pytest.raises(DataValidationError, match=field):
+        Position("TFSA-A", "VFV.TO", **values)
+
+
+@pytest.mark.parametrize("currency", ["CAD", "USD", "EUR"])
+@pytest.mark.parametrize(
+    "value", [float("nan"), float("inf"), -float("inf"), 0.0, -1.0]
+)
+def test_snapshot_rejects_invalid_supplied_fx_even_if_unused(currency, value):
+    with pytest.raises(DataValidationError, match=rf"FX rate.*{currency}"):
+        HoldingsSnapshot(as_of=AS_OF, positions=(), fx_rates={currency: value})
+
+
+@pytest.mark.parametrize("currency", ["CAD", "USD"])
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), -float("inf"), -1.0])
+def test_snapshot_rejects_invalid_cash(currency, value):
+    with pytest.raises(DataValidationError, match=rf"Cash balance.*{currency}.*TFSA-A"):
+        HoldingsSnapshot(
+            as_of=AS_OF,
+            positions=(),
+            cash={"TFSA-A": {currency: value}},
+            fx_rates=FX_RATES,
+        )
+
+
+@pytest.mark.parametrize("basis", [None, -100.0, 0.0, 100.0])
+def test_finite_boundaries_preserve_basis_and_feed_valuation_and_adapters(basis):
+    position = Position("TFSA-A", "VFV.TO", 0.25, 0.5, "USD", basis)
+    snapshot = HoldingsSnapshot(
+        as_of=AS_OF,
+        positions=(position,),
+        cash={"TFSA-A": {"CAD": 0.0, "USD": -0.0}},
+        fx_rates={"USD": 0.5},
+    )
+    assert position.cost_basis_cad == basis
+    assert snapshot.missing_cost_basis() == ((position,) if basis is None else ())
+    assert snapshot.total_value_cad() == 0.0625
+    assert snapshot.current_balances()["current_value"].tolist() == [0.0625]
+    assert snapshot.holdings_frame()["current_value"].tolist() == [0.0625]
+    assert snapshot.holdings_frame()["shares"].tolist() == [0.25]
+
+
+@pytest.mark.parametrize("infer_columns", [False, True])
+@pytest.mark.parametrize("field", ["quantity", "price", "cost_basis"])
+@pytest.mark.parametrize("value", ["NaN", "inf", "-inf"])
+def test_csv_rejects_non_finite_position_before_snapshot(
+    tmp_path, infer_columns, field, value
+):
+    cells = {"quantity": "1", "price": "100", "cost_basis": "0"}
+    cells[field] = value
+    csv = (
+        "Instrument,Holding Account,Units Held,Current Price,Currency,Cost Basis\n"
+        f"VFV.TO,TFSA-A,{cells['quantity']},{cells['price']},CAD,{cells['cost_basis']}\n"
+    )
+    with pytest.raises(DataValidationError, match=rf"Row 1:.*{field}.*VFV.TO.*TFSA-A"):
+        read_holdings_snapshot(
+            _write(tmp_path, csv),
+            columns=None if infer_columns else MAPPING,
+            as_of=AS_OF,
+            fx_rates={},
+        )
+
+
+@pytest.mark.parametrize("field", ["cash", "fx_rates"])
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), -float("inf")])
+def test_csv_rejects_non_finite_snapshot_inputs(tmp_path, field, value):
+    kwargs = {"cash": {"TFSA-A": {"CAD": 0.0}}, "fx_rates": FX_RATES}
+    kwargs[field] = {"TFSA-A": {"CAD": value}} if field == "cash" else {"USD": value}
+    with pytest.raises(
+        DataValidationError, match="Cash balance" if field == "cash" else "FX rate"
+    ):
+        read_holdings_snapshot(_write(tmp_path, VENDOR_CSV), as_of=AS_OF, **kwargs)
+
+
+@pytest.mark.parametrize("basis", ["", "-100", "0", "100"])
+def test_csv_preserves_finite_and_unknown_cost_basis(tmp_path, basis):
+    csv = (
+        "ticker,account,quantity,price,currency,cost basis\n"
+        f"VFV.TO,TFSA-A,0.25,0.5,CAD,{basis}\n"
+    )
+    snapshot = read_holdings_snapshot(_write(tmp_path, csv), as_of=AS_OF, fx_rates={})
+    position = snapshot.positions[0]
+    assert position.cost_basis_cad == (None if basis == "" else float(basis))
+    assert snapshot.missing_cost_basis() == ((position,) if basis == "" else ())
+    assert snapshot.total_value_cad() == 0.125
