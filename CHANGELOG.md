@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Contribution room stays a hard cap.** `allocate_contribution` no longer
+  re-normalises the capped allocation from the uncapped need vector. The
+  minimum-allocation policy is now applied to each row's raw need *before* the
+  spillover loop, so a wrapper never receives more than its
+  `available_contribution_room` (a $100 TFSA room previously received $2,012
+  in a two-asset portfolio) and the recommendations never exceed the
+  contribution itself ($1,100 of $1,000 in the presence of a below-minimum
+  row). Rows below `min_allocation_dollars` are still dropped and their cash
+  redistributed.
+
 - **Portfolio X-ray.** `portfolio_xray` reports what a holdings snapshot implies
   rather than what happened: identical exposure across accounts (using the same
   map that drives superficial-loss compliance), concentration and effective
