@@ -731,7 +731,7 @@ class SuperficialLossGuardrail:
                 )
 
         # Deduplicate
-        seen: set[int] = set()
+        seen: set[tuple[int, int]] = set()
         unique: list[SuperficialLossViolation] = []
         for v in violations:
             # We must use object identity of the transaction records to allow
