@@ -16,6 +16,7 @@ import numpy as np
 import pandas as pd
 
 from pysharpe.config import AccountType, TaxProfile
+from pysharpe.exceptions import DataValidationError
 from pysharpe.optimization.tax_location import (
     AssetLocationEngine,
     AssetTaxCharacteristics,
@@ -255,7 +256,7 @@ def score_opportunities(
                 acct_str = str(raw_acct).upper().strip()
                 # Normalise through the engine's internal lookup
                 tax_scores.append(engine.compute_tax_efficiency_score(char, acct_str))
-            except (ValueError, KeyError):
+            except (ValueError, KeyError, DataValidationError):
                 tax_scores.append(0.5)
         df["tax_efficiency_score"] = tax_scores
     else:
@@ -520,7 +521,9 @@ def _allocate_with_dynamic_reroute(
             )
 
     # --- Apply minimum allocation ---
-    _apply_min_allocation(df, contribution_dollars, config)
+    _apply_min_allocation(
+        df, contribution_dollars, config, source_col="recommended_allocation"
+    )
 
 
 def _append_overflow_row(
@@ -563,7 +566,7 @@ def _append_overflow_row(
                 + config.weight_valuation * val_score
                 + config.weight_tax_efficiency * tax_score
             )
-        except (ValueError, KeyError) as exc:
+        except (ValueError, KeyError, DataValidationError) as exc:
             logger.debug(
                 "Could not recalculate tax-efficiency for %s in NON_REG: %s",
                 ticker,

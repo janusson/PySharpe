@@ -226,13 +226,19 @@ def _handle_optimise(args: argparse.Namespace) -> int:
                     print(f"Error plotting holdings history for '{name}': {exc}")
 
         return 0
-    except PySharpeError as exc:
+    except (PySharpeError, ValueError, KeyError, FileNotFoundError) as exc:
         print(f"Error: {exc}")
         return 1
 
 
 def _handle_allocate(args: argparse.Namespace) -> int:
     import numpy as np
+
+    print(
+        "DeprecationWarning: 'pysharpe allocate' is deprecated and will be removed in a future release. "
+        "Use 'pysharpe rebalance' for Canadian multi-account, whole-share, and tax-aware order sizing.",
+        file=sys.stderr,
+    )
 
     current_state_path = Path(args.portfolio).expanduser()
     if not current_state_path.exists():
@@ -417,6 +423,64 @@ def _handle_rebalance(args: argparse.Namespace) -> int:
     )
 
 
+def _handle_audit(args: argparse.Namespace) -> int:
+    """Execute the Canadian portfolio audit (X-ray) CLI workflow.
+
+    Parameters
+    ----------
+    args : argparse.Namespace
+        Parsed command-line arguments for the ``audit`` subcommand.
+
+    Returns
+    -------
+    int
+        Process exit code. Returns ``0`` on success and ``1`` for validation,
+        parsing, or file errors.
+    """
+    from pysharpe.analysis.xray import portfolio_xray
+    from pysharpe.data.interop import normalise_ticker, read_holdings_snapshot
+    from pysharpe.execution.rebalance import (
+        _parse_account_types_json,
+        _parse_as_of,
+        _parse_cash_json,
+        _parse_fx_flags,
+    )
+    from pysharpe.optimization.tax_location import TaxProfile
+
+    fx_rates = _parse_fx_flags(getattr(args, "fx_rates", None))
+    as_of = _parse_as_of(getattr(args, "as_of", None))
+    cash = (
+        _parse_cash_json(args.cash) if getattr(args, "cash", None) is not None else None
+    )
+    ticker_transform = (
+        normalise_ticker if getattr(args, "normalise_tickers", False) else None
+    )
+    snapshot = read_holdings_snapshot(
+        args.snapshot_csv,
+        ticker_transform=ticker_transform,
+        as_of=as_of,
+        fx_rates=fx_rates,
+        cash=cash,
+    )
+    account_types = _parse_account_types_json(args.account_types)
+
+    tax_profile = None
+    if getattr(args, "marginal_tax_rate", None) is not None:
+        rate = float(args.marginal_tax_rate)
+        tax_profile = TaxProfile(
+            marginal_tax_rate=rate,
+            capital_gains_inclusion_rate=0.5,
+        )
+
+    report = portfolio_xray(
+        snapshot,
+        account_types=account_types,
+        tax_profile=tax_profile,
+    )
+    print(report.report())
+    return 0
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pysharpe",
@@ -427,7 +491,7 @@ def _build_parser() -> argparse.ArgumentParser:
     # allocate
     allocate = subparsers.add_parser(
         "allocate",
-        help="Calculate optimal cash deployment based on drift and valuation.",
+        help="(Deprecated: use 'rebalance') Calculate optimal cash deployment based on drift and valuation.",
     )
     allocate.add_argument(
         "--portfolio",
@@ -450,6 +514,52 @@ def _build_parser() -> argparse.ArgumentParser:
             "Optional path to a JSON configuration file "
             "defining fundamental valuation mappings."
         ),
+    )
+
+    # audit
+    audit = subparsers.add_parser(
+        "audit",
+        help="Audit Canadian portfolio holdings for cross-account tax drag, FX exposure, and concentration.",
+    )
+    audit.add_argument(
+        "--snapshot-csv",
+        type=Path,
+        required=True,
+        help="Multi-currency brokerage holdings CSV imported via read_holdings_snapshot.",
+    )
+    audit.add_argument(
+        "--account-types",
+        required=True,
+        help="Inline JSON or JSON file mapping account label (e.g. TFSA-1) to canonical tax type (TFSA, RRSP, FHSA, NON_REG).",
+    )
+    audit.add_argument(
+        "--fx",
+        action="append",
+        dest="fx_rates",
+        metavar="CURRENCY=RATE",
+        default=None,
+        help="CAD exchange rate for non-CAD holdings or cash, e.g. --fx USD=1.35. Repeatable.",
+    )
+    audit.add_argument(
+        "--as-of",
+        default=None,
+        help="Snapshot valuation date (YYYY-MM-DD).",
+    )
+    audit.add_argument(
+        "--marginal-tax-rate",
+        type=float,
+        default=None,
+        help="Investor's marginal tax rate for estimating taxable account drag (e.g. 0.40).",
+    )
+    audit.add_argument(
+        "--normalise-tickers",
+        action="store_true",
+        help="Strip exchange suffixes (.TSE, .NYSE, .TO, etc.) from brokerage tickers.",
+    )
+    audit.add_argument(
+        "--cash",
+        default=None,
+        help="Inline JSON or JSON file mapping account -> amount or {currency: amount}.",
     )
 
     rebalance = subparsers.add_parser(
@@ -641,6 +751,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _handle_optimise(args)
         if args.command == "allocate":
             return _handle_allocate(args)
+        if args.command == "audit":
+            return _handle_audit(args)
         if args.command == "rebalance":
             return _handle_rebalance(args)
         if args.command == "simulate-dca":
@@ -650,7 +762,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         parser.print_help()
         return 1
-    except PySharpeError as exc:
+    except (PySharpeError, ValueError, KeyError, FileNotFoundError) as exc:
         print(f"Error: {exc}")
         return 1
 

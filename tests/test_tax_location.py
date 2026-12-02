@@ -200,10 +200,16 @@ class TestNormalizeAccount:
             ("Margin", AccountType.NON_REG),
             ("Cash", AccountType.NON_REG),
             ("UNREGISTERED", AccountType.NON_REG),
+            (AccountType.TFSA, AccountType.TFSA),
+            (AccountType.NON_REG, AccountType.NON_REG),
         ],
     )
     def test_normalization(self, raw, expected):
         assert _normalize_account(raw) == expected
+
+    def test_normalize_account_enum_passthrough(self):
+        """HIGH-10: Passing an AccountType enum directly must not crash with AttributeError."""
+        assert _normalize_account(AccountType.RRSP) is AccountType.RRSP
 
 
 # ---------------------------------------------------------------------------

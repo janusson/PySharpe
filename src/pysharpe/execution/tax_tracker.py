@@ -289,11 +289,13 @@ class ACBTracker:
         shares: float,
         price_per_share: float,
         date: date,
+        deferred_superficial_loss: float = 0.0,
     ) -> ACBPosition:
         """Record a purchase and update the weighted-average ACB.
 
-        Per CRA rules, when new shares of identical property are acquired, the
-        total cost is added to the pool and the ACB per share is recomputed.
+        Per CRA rules (ITA s. 47(1), s. 53(1)(f)), when new shares of identical property
+        are acquired, the acquisition cost plus any denied superficial loss is added
+        to the pool and the ACB per share is recomputed.
 
         Parameters
         ----------
@@ -305,6 +307,9 @@ class ACBTracker:
             Price paid per share. Must be positive.
         date : date
             Settlement date of the trade.
+        deferred_superficial_loss : float
+            Denied superficial loss from a prior disposition added to the ACB
+            of replacement property under CRA ITA s. 53(1)(f). Default 0.0.
 
         Returns
         -------
@@ -314,7 +319,8 @@ class ACBTracker:
         Raises
         ------
         ValueError
-            If *shares* or *price_per_share* are not strictly positive.
+            If *shares* or *price_per_share* are not strictly positive, or
+            *deferred_superficial_loss* is negative.
         """
         if shares <= 0:
             raise ValueError(f"Shares must be positive for a buy; got {shares}.")
@@ -322,8 +328,12 @@ class ACBTracker:
             raise ValueError(
                 f"Price per share must be positive for a buy; got {price_per_share}."
             )
+        if deferred_superficial_loss < 0:
+            raise ValueError(
+                f"deferred_superficial_loss must be non-negative; got {deferred_superficial_loss}."
+            )
 
-        total_cost = shares * price_per_share
+        total_cost = shares * price_per_share + deferred_superficial_loss
         pos = self.get_position(ticker)
 
         # Weighted-average: pool the new shares and cost with the existing pool
@@ -349,6 +359,42 @@ class ACBTracker:
             pos.total_shares,
             pos.acb_per_share,
             pos.total_cost,
+        )
+        return pos
+
+    def add_deferred_superficial_loss(
+        self,
+        ticker: str,
+        amount: float,
+    ) -> ACBPosition:
+        """Add denied superficial loss to the ACB of a holding per CRA ITA s. 53(1)(f).
+
+        Parameters
+        ----------
+        ticker : str
+            Ticker symbol of the replacement property.
+        amount : float
+            Dollar amount of the denied superficial loss to add. Must be positive.
+
+        Returns
+        -------
+        ACBPosition
+            Updated ACB position.
+        """
+        if amount <= 0:
+            raise ValueError(f"Deferred loss amount must be positive; got {amount}.")
+        pos = self.get_position(ticker)
+        if pos.total_shares <= 0:
+            raise ValueError(
+                f"Cannot add deferred loss to '{ticker}': no shares currently held."
+            )
+        pos.total_cost += amount
+        logger.debug(
+            "DEFERRED LOSS %s: +$%.2f added to ACB → total $%.2f (ACB/sh $%.4f)",
+            ticker,
+            amount,
+            pos.total_cost,
+            pos.acb_per_share,
         )
         return pos
 

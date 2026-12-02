@@ -687,3 +687,57 @@ def test_rebalance_subcommand_missing_fx_returns_error(tmp_path, capsys):
     output = capsys.readouterr().out
     assert output.startswith("Error:")
     assert "USD" in output
+
+
+def test_allocate_subcommand_emits_deprecation_warning(tmp_path, capsys):
+    portfolio_csv = tmp_path / "current_state.csv"
+    portfolio_csv.write_text(
+        "ticker,current_value,target_weight\nVFV.TO,1000.0,0.5\nXBB.TO,1000.0,0.5\n",
+        encoding="utf-8",
+    )
+
+    exit_code = cli.main(
+        [
+            "allocate",
+            "--portfolio",
+            str(portfolio_csv),
+            "--amount",
+            "500",
+        ]
+    )
+
+    assert exit_code == 0
+    err = capsys.readouterr().err
+    assert "DeprecationWarning: 'pysharpe allocate' is deprecated" in err
+
+
+def test_audit_subcommand_runs_xray(tmp_path, capsys):
+    broker_csv = tmp_path / "broker_portfolio.csv"
+    broker_csv.write_text(
+        "\n".join(
+            [
+                "Account,Symbol,Shares,Price,Currency",
+                "TFSA,VFV.TO,100,120.00,CAD",
+                "RRSP,VOO,50,450.00,USD",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    exit_code = cli.main(
+        [
+            "audit",
+            "--snapshot-csv",
+            str(broker_csv),
+            "--account-types",
+            '{"TFSA": "TFSA", "RRSP": "RRSP"}',
+            "--fx",
+            "USD=1.35",
+        ]
+    )
+
+    assert exit_code == 0
+    out = capsys.readouterr().out
+    assert "PORTFOLIO X-RAY" in out
+    assert "CURRENCY EXPOSURE" in out
+    assert "POSITIONS" in out

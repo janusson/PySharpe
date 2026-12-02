@@ -115,7 +115,12 @@ def shrinkage_expected_return(
     if delta_sq <= 0 or not np.isfinite(delta_sq):
         phi = 1.0
     else:
-        phi = (n_assets + 2) / ((n_assets + 2) + n_periods * delta_sq)
+        # delta_sq is computed from annualized returns and annualized covariance,
+        # scaling as frequency * delta_sq_daily. The observation count n_periods
+        # is in trading days (frequency). Scale delta_sq to per-period units to prevent
+        # 252x deflation of shrinkage intensity phi (Jorion 1986).
+        delta_sq_daily = delta_sq / frequency
+        phi = (n_assets + 2) / ((n_assets + 2) + n_periods * delta_sq_daily)
         phi = max(shrinkage_floor, min(1.0, phi))
 
     # Shrink toward grand mean

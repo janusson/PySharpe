@@ -212,13 +212,15 @@ def _annualised_sharpe_se(
     length in years.  This function returns the square root of that variance
     **without** dividing by years, i.e. the per-√year standard error.
     """
-    # Asymptotic variance of SR per observation (see Lo 2002, Bailey & López de
-    # Prado 2014 for the non-normality extension).
-    variance_per_obs: float = (
+    # Asymptotic variance of the annualised SR per year of track record
+    # (Lo 2002; Bailey & López de Prado 2014 eq. 12).
+    # Note: Annualising the per-period Sharpe ratio by √q scales its variance by q,
+    # which cancels the q in T = q · Y observations. Thus, the asymptotic variance
+    # of the annualised Sharpe ratio over Y years is V / Y, where:
+    # V = 1 + 0.5·SR² − γ₃·SR + (γ₄/4)·SR²
+    variance_per_year: float = (
         1.0 + 0.5 * sharpe**2 - skewness * sharpe + (excess_kurtosis / 4.0) * sharpe**2
     )
-    # Scale to annual frequency: more observations per year → lower variance.
-    variance_per_year: float = variance_per_obs / periods_per_year
 
     if variance_per_year <= 0:
         return 0.0

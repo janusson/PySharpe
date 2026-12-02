@@ -310,13 +310,14 @@ class _HistoryFetcher:
         end: str | None = None,
     ) -> pd.DataFrame:
         dates = pd.date_range("2020-01-01", periods=10, freq="D", tz="UTC")
+        df: pd.DataFrame
         if ticker == "TARGET":
-            return pd.DataFrame(
+            df = pd.DataFrame(
                 {"Close": [100.0, 101.0, 102.0, 103.0, 104.0, 105.0]},
                 index=dates[4:],
             )
-        if ticker == "PROXY":
-            return pd.DataFrame(
+        elif ticker == "PROXY":
+            df = pd.DataFrame(
                 {
                     "Close": [
                         10.0,
@@ -333,9 +334,23 @@ class _HistoryFetcher:
                 },
                 index=dates,
             )
-        if ticker == "USDCAD=X":
-            return pd.DataFrame({"Close": [2.0] * 10}, index=dates)
-        return pd.DataFrame()
+        elif ticker == "USDCAD=X":
+            df = pd.DataFrame({"Close": [2.0] * 10}, index=dates)
+        else:
+            df = pd.DataFrame()
+
+        if not df.empty:
+            if start is not None:
+                start_ts = pd.to_datetime(start)
+                if df.index.tz is not None and start_ts.tz is None:
+                    start_ts = start_ts.tz_localize(df.index.tz)
+                df = df[df.index >= start_ts]
+            if end is not None:
+                end_ts = pd.to_datetime(end)
+                if df.index.tz is not None and end_ts.tz is None:
+                    end_ts = end_ts.tz_localize(df.index.tz)
+                df = df[df.index <= end_ts]
+        return df
 
 
 class TestHistoryLinkerStitched:
@@ -630,6 +645,61 @@ class TestHistoryLinkerStitched:
             max_fx_staleness_days=None,
         ).get_stitched_series("TARGET", start_date="2020-01-01")
         assert pd.Timestamp("2020-01-09", tz="UTC") in unbounded.index
+
+    def test_stitched_series_preserves_target_when_proxy_does_not_predate_target(self):
+        """CRIT-2: When proxy starts after target inception, original target history
+        must not be truncated or dropped."""
+
+        class _LateProxyFetcher(_HistoryFetcher):
+            def fetch_history(
+                self,
+                ticker: str,
+                *,
+                period: str = "max",
+                interval: str = "1d",
+                start: str | None = None,
+                end: str | None = None,
+            ) -> pd.DataFrame:
+                dates = pd.date_range("2020-01-01", periods=10, freq="D", tz="UTC")
+                if ticker == "TARGET":
+                    # Target starts on Jan 1
+                    return pd.DataFrame(
+                        {"Close": [10.0 + i for i in range(10)]}, index=dates
+                    )
+                if ticker == "LATE_PROXY":
+                    # Proxy starts on Jan 5
+                    return pd.DataFrame(
+                        {"Close": [100.0 + i for i in range(5)]}, index=dates[4:9]
+                    )
+                return super().fetch_history(
+                    ticker, period=period, interval=interval, start=start, end=end
+                )
+
+        linker = HistoryLinker(
+            proxy_map={"TARGET": "LATE_PROXY"},
+            fx_adjust=False,
+            fetcher=_LateProxyFetcher(),
+        )
+        stitched = linker.get_stitched_series("TARGET", start_date="2020-01-01")
+
+        # Stitched series must preserve all 10 target dates from Jan 1 onwards
+        assert len(stitched) == 10
+        assert stitched.index.min() == pd.Timestamp("2020-01-01", tz="UTC")
+        assert stitched.loc[pd.Timestamp("2020-01-01", tz="UTC")] == 10.0
+
+    def test_get_stitched_series_respects_end_date_bounds(self):
+        """HIGH-6: Passing end_date clips stitched series, preventing future leakage."""
+        linker = HistoryLinker(
+            proxy_map={"TARGET": "PROXY"},
+            fx_adjust=False,
+            fetcher=_HistoryFetcher(),
+        )
+        stitched = linker.get_stitched_series(
+            "TARGET",
+            start_date="2020-01-01",
+            end_date="2020-01-05",
+        )
+        assert stitched.index.max() <= pd.Timestamp("2020-01-05", tz="UTC")
 
 
 # ---------------------------------------------------------------------------

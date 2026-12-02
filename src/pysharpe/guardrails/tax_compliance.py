@@ -286,10 +286,12 @@ class ACBTracker:
         trade_date: date,
         commission: float = 0.0,
         account_type: str = "NON_REG",
+        deferred_superficial_loss: float = 0.0,
     ) -> ACBPosition:
         """Record a purchase and update the weighted-average ACB.
 
-        Per CRA rules, total ACB = previous total ACB + (purchase cost + commission).
+        Per CRA rules (ITA s. 47(1), s. 53(1)(f)), total ACB = previous total ACB
+        + purchase cost + commission + deferred superficial loss.
         The new per-unit ACB becomes total ACB / total units.
 
         Parameters
@@ -306,6 +308,9 @@ class ACBTracker:
             Trading commission paid. Must be non-negative. Default 0.0.
         account_type : str
             Account wrapper label. Default ``"NON_REG"``.
+        deferred_superficial_loss : float
+            Denied superficial loss from a prior disposition added to the ACB
+            of replacement property under CRA ITA s. 53(1)(f). Default 0.0.
 
         Returns
         -------
@@ -320,9 +325,13 @@ class ACBTracker:
             )
         if commission < 0:
             raise ValueError(f"Commission must be non-negative; got {commission}.")
+        if deferred_superficial_loss < 0:
+            raise ValueError(
+                f"deferred_superficial_loss must be non-negative; got {deferred_superficial_loss}."
+            )
 
         purchase_cost = shares * price_per_share
-        total_acquisition = purchase_cost + commission
+        total_acquisition = purchase_cost + commission + deferred_superficial_loss
         pos = self.get_position(ticker)
 
         pos.total_shares += shares
@@ -349,6 +358,42 @@ class ACBTracker:
             shares,
             price_per_share,
             commission,
+            pos.acb_per_share,
+        )
+        return pos
+
+    def add_deferred_superficial_loss(
+        self,
+        ticker: str,
+        amount: float,
+    ) -> ACBPosition:
+        """Add denied superficial loss to the ACB of a holding per CRA ITA s. 53(1)(f).
+
+        Parameters
+        ----------
+        ticker : str
+            Ticker symbol of the replacement property.
+        amount : float
+            Dollar amount of the denied superficial loss to add. Must be positive.
+
+        Returns
+        -------
+        ACBPosition
+            Updated ACB position.
+        """
+        if amount <= 0:
+            raise ValueError(f"Deferred loss amount must be positive; got {amount}.")
+        pos = self.get_position(ticker)
+        if pos.total_shares <= 0:
+            raise ValueError(
+                f"Cannot add deferred loss to '{ticker}': no shares currently held."
+            )
+        pos.total_cost += amount
+        logger.debug(
+            "DEFERRED LOSS %s: +$%.2f added to ACB → total $%.2f (ACB/sh $%.4f)",
+            ticker,
+            amount,
+            pos.total_cost,
             pos.acb_per_share,
         )
         return pos

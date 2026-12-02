@@ -160,6 +160,31 @@ class TestACBTrackerCommission:
         # ACB/sh = 1315/30 ≈ 43.8333
         assert pos.acb_per_share == pytest.approx(1315 / 30)
 
+    def test_buy_with_deferred_superficial_loss(self):
+        """HIGH-9: Purchase of replacement property adds denied loss to ACB under ITA s. 53(1)(f)."""
+        tracker = ACBTracker()
+        pos = tracker.record_buy(
+            "VFV.TO", 10.0, 50.0, _d(0), commission=5.0, deferred_superficial_loss=45.0
+        )
+        assert pos.total_shares == 10.0
+        assert pos.total_cost == 550.0  # 10*50 + 5 + 45
+        assert pos.acb_per_share == 55.0
+
+    def test_add_deferred_superficial_loss_method(self):
+        tracker = ACBTracker({"VFV.TO": (10.0, 500.0)})
+        pos = tracker.add_deferred_superficial_loss("VFV.TO", 50.0)
+        assert pos.total_cost == 550.0
+        assert pos.acb_per_share == 55.0
+
+    def test_buy_negative_deferred_loss_raises(self):
+        tracker = ACBTracker()
+        with pytest.raises(
+            ValueError, match="deferred_superficial_loss must be non-negative"
+        ):
+            tracker.record_buy(
+                "VFV.TO", 10.0, 50.0, _d(0), deferred_superficial_loss=-10.0
+            )
+
     def test_buy_negative_commission_raises(self):
         tracker = ACBTracker()
         with pytest.raises(ValueError, match="non-negative"):

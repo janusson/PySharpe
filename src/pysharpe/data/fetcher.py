@@ -29,32 +29,56 @@ def align_fx_rates(
 ) -> pd.Series:
     """Causally align FX observations to ``target_index`` without lookahead or stale carry.
 
-    Missing FX dates are forward-filled strictly in chronological order (never
-    backfilled). When ``max_staleness_days`` is provided, carried observations
-    whose age exceeds ``max_staleness_days`` calendar days from the latest
-    observed non-NaN FX quote are cleared to ``NaN``.
+    Intermediate FX quotes that occur on non-target dates (e.g., target exchange
+    holidays) are retained on a combined calendar and forward-filled to subsequent
+    target dates. Missing FX dates are forward-filled strictly in chronological
+    order (never backfilled). When ``max_staleness_days`` is provided, carried
+    observations whose age exceeds ``max_staleness_days`` calendar days from the
+    latest observed non-NaN FX quote are cleared to ``NaN``.
     """
-
     if max_staleness_days is not None and max_staleness_days < 0:
         raise ValueError("max_staleness_days must be non-negative or None.")
 
-    aligned = fx_series.reindex(target_index)
-    order = target_index.argsort(kind="stable")
-    ordered_fx = aligned.iloc[order]
-    filled_fx = ordered_fx.ffill()
+    if fx_series.empty or len(target_index) == 0:
+        return pd.Series(index=target_index, dtype=float)
 
-    if max_staleness_days is not None and len(ordered_fx) > 0:
-        ordered_dates = pd.Series(
-            pd.to_datetime(target_index[order]),
-            index=ordered_fx.index,
-        )
-        last_obs_dates = ordered_dates.where(ordered_fx.notna()).ffill()
-        stale_mask = (ordered_dates - last_obs_dates) > pd.Timedelta(
+    target_dt = pd.to_datetime(target_index)
+    fx_dt = pd.to_datetime(fx_series.index)
+
+    # Align timezone awareness if necessary
+    if isinstance(target_dt, pd.DatetimeIndex) and isinstance(fx_dt, pd.DatetimeIndex):
+        if target_dt.tz is not None and fx_dt.tz is None:
+            fx_dt = fx_dt.tz_localize(target_dt.tz)
+        elif target_dt.tz is None and fx_dt.tz is not None:
+            fx_dt = fx_dt.tz_localize(None)
+        elif target_dt.tz is not None and fx_dt.tz is not None:
+            fx_dt = fx_dt.tz_convert(target_dt.tz)
+
+    fx_clean = pd.Series(fx_series.values, index=fx_dt, dtype=float)
+
+    # Drop duplicate indices in FX series if any, keeping the latest quote
+    if fx_clean.index.has_duplicates:
+        fx_clean = fx_clean[~fx_clean.index.duplicated(keep="last")]
+
+    # Combine all unique dates from target and FX series in chronological order
+    combined_dates = pd.DatetimeIndex(sorted(set(target_dt).union(set(fx_clean.index))))
+
+    # Reindex FX to the unified continuous calendar and forward-fill
+    reindexed_fx = fx_clean.reindex(combined_dates)
+    filled_fx = reindexed_fx.ffill()
+
+    # Apply staleness cutoff based on calendar days since latest observed FX quote
+    if max_staleness_days is not None and len(combined_dates) > 0:
+        dates_series = pd.Series(combined_dates, index=combined_dates)
+        last_obs_dates = dates_series.where(reindexed_fx.notna()).ffill()
+        stale_mask = (dates_series - last_obs_dates) > pd.Timedelta(
             days=max_staleness_days
         )
         filled_fx = filled_fx.where(~stale_mask)
 
-    return filled_fx.iloc[order.argsort()]
+    # Map aligned values back to target_index preserving exact original order
+    aligned_values = filled_fx.reindex(target_dt).values
+    return pd.Series(aligned_values, index=target_index, dtype=float)
 
 
 def apply_fx_conversion(

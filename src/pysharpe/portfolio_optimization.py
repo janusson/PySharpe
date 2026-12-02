@@ -423,18 +423,12 @@ def optimise_from_prices(
             f"Underlying error: {exc}"
         ) from exc
 
-    ef = EfficientFrontier(mu, cov, weight_bounds=(0.0, max_weight))
-
-    if asset_constraints:
-        if "min_weight" in asset_constraints:
-            ef.add_constraint(lambda w: w >= asset_constraints["min_weight"])
-        if "max_weight" in asset_constraints:
-            ef.add_constraint(lambda w: w <= asset_constraints["max_weight"])
-
+    tickers = list(mu.index)
+    safe_lower: dict[str, float] = {}
+    safe_upper: dict[str, float] = {}
     if geo_mapping:
-        available_sectors = {geo_mapping.get(t) for t in ef.tickers if t in geo_mapping}
+        available_sectors = {geo_mapping.get(t) for t in tickers if t in geo_mapping}
 
-        safe_lower = {}
         for k, v in (geo_lower_bounds or {}).items():
             if k in available_sectors:
                 safe_lower[k] = v
@@ -449,21 +443,49 @@ def optimise_from_prices(
             k: v for k, v in (geo_upper_bounds or {}).items() if k in available_sectors
         }
 
-        ef.add_sector_constraints(
-            geo_mapping,
-            sector_lower=safe_lower,
-            sector_upper=safe_upper,
+    def _create_and_solve_ef(solver_name: str | None = None) -> EfficientFrontier:
+        frontier = EfficientFrontier(
+            mu,
+            cov,
+            weight_bounds=(0.0, max_weight),
+            solver=solver_name,
         )
+        if asset_constraints is not None:
+            min_weight = asset_constraints.get("min_weight")
+            if min_weight is not None:
+                frontier.add_constraint(lambda w: w >= min_weight)
+            max_weight_val = asset_constraints.get("max_weight")
+            if max_weight_val is not None:
+                frontier.add_constraint(lambda w: w <= max_weight_val)
 
-    if mer_mapping and max_portfolio_mer is not None:
-        aligned_mers = np.array([mer_mapping.get(str(t), 0.0) for t in ef.tickers])
-        # For max_sharpe, w is scaled by k, so we must scale the RHS by sum(w)
-        # Using subtraction form to satisfy DCP rules (affine <= constant)
-        ef.add_constraint(
-            lambda w: w @ aligned_mers - max_portfolio_mer * cp.sum(w) <= 0
-        )
+        if geo_mapping:
+            frontier.add_sector_constraints(
+                geo_mapping,
+                sector_lower=safe_lower,
+                sector_upper=safe_upper,
+            )
 
-    ef.max_sharpe()
+        if mer_mapping and max_portfolio_mer is not None:
+            mer_limit = max_portfolio_mer
+            aligned_mers = np.array(
+                [mer_mapping.get(str(t), 0.0) for t in frontier.tickers]
+            )
+            # For max_sharpe, w is scaled by k, so we must scale the RHS by sum(w)
+            # Using subtraction form to satisfy DCP rules (affine <= constant)
+            frontier.add_constraint(
+                lambda w: w @ aligned_mers - mer_limit * cp.sum(w) <= 0
+            )
+
+        frontier.max_sharpe()
+        return frontier
+
+    try:
+        ef = _create_and_solve_ef()
+    except Exception:
+        if "CLARABEL" in cp.installed_solvers():
+            ef = _create_and_solve_ef(solver_name="CLARABEL")
+        else:
+            raise
     cleaned_weights = ef.clean_weights()
 
     import warnings

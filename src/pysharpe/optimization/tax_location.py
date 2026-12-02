@@ -90,12 +90,14 @@ def _normalize_return_basis(
         ) from exc
 
 
-def _normalize_account(account: str) -> AccountType:
-    """Normalize an account label string to an ``AccountType`` enum member.
+def _normalize_account(account: str | AccountType) -> AccountType:
+    """Normalize an account label string or enum to an ``AccountType`` enum member.
 
     Handles common aliases such as ``"Non-Reg"``, ``"Taxable"``, ``"Margin"``.
     Unknown labels raise DataValidationError.
     """
+    if isinstance(account, AccountType):
+        return account
     upper = account.upper().strip()
     aliases: dict[str, AccountType] = {
         "NON-REG": AccountType.NON_REG,

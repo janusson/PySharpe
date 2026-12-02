@@ -283,19 +283,29 @@ class HistoryLinker:
     def _is_24_7_asset(self, ticker: str) -> bool:
         return ticker in self.crypto_tickers
 
-    def get_stitched_series(self, target_ticker: str, start_date: str) -> pd.Series:
+    def get_stitched_series(
+        self,
+        target_ticker: str,
+        start_date: str,
+        end_date: str | None = None,
+    ) -> pd.Series:
         """Fetch and stitch historical data for the target using its proxy.
 
         Args:
             target_ticker (str): The symbol of the asset to fetch and backfill.
             start_date (str): The beginning of the historical window (ISO format).
+            end_date (str | None): The end of the historical window (ISO format).
 
         Returns:
             pd.Series: The combined stitched price history.
         """
         logger.info("Fetching target data for %s", target_ticker)
         target_df = self.fetcher.fetch_history(
-            target_ticker, period="max", interval="1d", start=start_date, end=None
+            target_ticker,
+            period="max",
+            interval="1d",
+            start=start_date,
+            end=end_date,
         )
         target_price = target_df["Close"].dropna()
         target_price.name = target_ticker
@@ -309,7 +319,11 @@ class HistoryLinker:
         proxy_ticker = self.proxy_map[target_ticker]
         logger.info("Fetching proxy data for %s", proxy_ticker)
         proxy_df = self.fetcher.fetch_history(
-            proxy_ticker, period="max", interval="1d", start=start_date, end=None
+            proxy_ticker,
+            period="max",
+            interval="1d",
+            start=start_date,
+            end=end_date,
         )
         proxy_price = proxy_df["Close"].dropna()
 
@@ -320,7 +334,11 @@ class HistoryLinker:
             )
             # Fetch SPY to get a standard equity market calendar
             spy_df = self.fetcher.fetch_history(
-                "SPY", period="max", interval="1d", start=start_date, end=None
+                "SPY",
+                period="max",
+                interval="1d",
+                start=start_date,
+                end=end_date,
             )
             equity_calendar = spy_df.index.sort_values()
 
@@ -366,6 +384,16 @@ class HistoryLinker:
             # (CAD per 1 USD), matching apply_fx_conversion().
             proxy_price = proxy_price * fx_price
 
+        # If the proxy does not predate the target, it cannot extend history backwards.
+        # Returning original target price prevents dropping pre-handover target data.
+        if proxy_price.index.min() >= target_price.index.min():
+            logger.warning(
+                "Proxy %s does not predate target %s. Returning original target price.",
+                proxy_ticker,
+                target_ticker,
+            )
+            return target_price
+
         # Find the inception date (T0) of the target
         # Use intersection to ensure both series have data on the handover date
         common_dates = target_price.index.intersection(proxy_price.index)
@@ -394,14 +422,24 @@ class HistoryLinker:
         # Scale the proxy data
         scaled_proxy = proxy_price * scalar
 
-        # Splice: scaled proxy before T0, target from T0 onwards
-        proxy_portion = scaled_proxy.loc[scaled_proxy.index < t0]
-        target_portion = target_price.loc[target_price.index >= t0]
+        # Splice: scaled proxy before target inception, all real target data preserved
+        target_inception = target_price.index.min()
+        proxy_portion = scaled_proxy.loc[scaled_proxy.index < target_inception]
+        target_portion = target_price
 
         stitched = pd.concat([proxy_portion, target_portion])
         stitched.name = target_ticker
 
         # Drop duplicated indices, keeping the target portion if there is an overlap issue
         stitched = stitched[~stitched.index.duplicated(keep="last")]
+
+        if end_date is not None:
+            end_ts = pd.to_datetime(end_date)
+            idx_tz = getattr(stitched.index, "tz", None)
+            if idx_tz is not None and getattr(end_ts, "tz", None) is None:
+                end_ts = end_ts.tz_localize(idx_tz)
+            elif idx_tz is None and getattr(end_ts, "tz", None) is not None:
+                end_ts = end_ts.tz_localize(None)
+            stitched = stitched[stitched.index <= end_ts]
 
         return stitched.sort_index()

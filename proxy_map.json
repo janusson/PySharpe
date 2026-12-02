@@ -85,9 +85,9 @@
   },
   "FETH.TO": {
     "proxy": "ETH-USD",
-    "fx_adjust": false,
+    "fx_adjust": true,
     "start_date": "2015-01-01",
     "is_us_domiciled": false,
-    "is_cad_denominated": false
+    "is_cad_denominated": true
   }
 }

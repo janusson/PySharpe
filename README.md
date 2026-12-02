@@ -83,14 +83,17 @@ The same discipline that guards the math guards the code:
 
 ## Signature Features
 
-### 🇨🇦 2-D Asset Location Engine — *what* to hold, and *where* (TFSA vs RRSP vs Non-Reg)
+### 🇨🇦 Tax-Aware Asset Location & Yield Drag Evaluation Layer — *what* to hold, and *where* (TFSA vs RRSP vs Non-Reg)
 
-Simultaneously solves the asset allocation **and** the account placement problem
-across TFSA, RRSP, FHSA, LIRA, RRIF, and Non-Registered accounts. Tax-adjusted
-expected returns account for US foreign withholding tax (FWT) treaty protection,
-unrecoverable fund-level FWT on CAD-wrapped US ETFs, and account-specific income
-taxation — so US equities land in the RRSP (treaty-protected) while Canadian
-dividends stay in the TFSA and bonds are taxed last in Non-Registered.
+Tax-adjusted expected returns account for US foreign withholding tax (FWT)
+treaty protection, unrecoverable fund-level FWT on CAD-wrapped US ETFs, and
+account-specific income taxation (ITA eligible dividend gross-up/tax credit,
+interest taxed at full marginal rate, capital gains inclusion rate). While target
+asset weights are determined by value-averaging and quantitative objectives, the
+asset location layer maps contributions and holdings to maximize tax-sheltered
+growth across TFSA, RRSP, FHSA, LIRA, RRIF, and Non-Registered accounts — so
+US equities land in the RRSP (treaty-protected) while Canadian dividends stay in
+the TFSA and bonds are placed tax-efficiently.
 
 ### ⚖️ CRA Superficial Loss Guardrail & ACB Tracking
 

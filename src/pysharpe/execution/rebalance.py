@@ -9,7 +9,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, cast
 
 import numpy as np
 import pandas as pd
@@ -507,13 +507,27 @@ def _resolve_latest_prices(
     snapshot: HoldingsSnapshot | None,
     reconciliation: ReconciliationReport | None,
     target_tickers: set[str],
+    fx_rates: Mapping[str, float] | None = None,
+    proxy_map: dict[str, dict[str, object]] | None = None,
 ) -> tuple[pd.DataFrame, Path | None]:
     """Resolve CAD latest prices from explicit input, snapshot/ledger, or exports."""
     if isinstance(latest_prices, Path):
         resolved = latest_prices.expanduser().resolve()
         if not resolved.exists():
             raise DataIngestionError(f"Latest prices file not found: {resolved}")
-        return _parse_latest_prices_csv(resolved, portfolio_name=portfolio_name)
+        raw_prices, prices_path = _parse_latest_prices_csv(
+            resolved, portfolio_name=portfolio_name
+        )
+        if fx_rates:
+            for idx in raw_prices.index:
+                t = str(raw_prices.at[idx, "ticker"])
+                meta = get_ticker_metadata(t, proxy_map=proxy_map)
+                if not meta["is_cad_denominated"] and "USD" in fx_rates:
+                    raw_prices.at[idx, "latest_price"] = (
+                        float(cast(float, raw_prices.at[idx, "latest_price"]))
+                        * fx_rates["USD"]
+                    )
+        return raw_prices, prices_path
 
     if latest_prices is not None:
         rows: list[dict[str, object]] = []
@@ -528,6 +542,10 @@ def _resolve_latest_prices(
                 raise DataValidationError(
                     f"Latest price for '{clean}' must be finite and strictly positive; got {raw_price!r}."
                 )
+            if fx_rates:
+                meta = get_ticker_metadata(clean, proxy_map=proxy_map)
+                if not meta["is_cad_denominated"] and "USD" in fx_rates:
+                    val = val * fx_rates["USD"]
             rows.append({"ticker": clean, "latest_price": val})
         if not rows:
             raise DataValidationError("latest_prices mapping cannot be empty.")
@@ -535,7 +553,17 @@ def _resolve_latest_prices(
         return frame[["ticker", "latest_price"]], None
 
     if snapshot is None and reconciliation is None:
-        return _load_latest_prices(portfolio_name, export_dir)
+        loaded_prices, loaded_path = _load_latest_prices(portfolio_name, export_dir)
+        if fx_rates:
+            for idx in loaded_prices.index:
+                t = str(loaded_prices.at[idx, "ticker"])
+                meta = get_ticker_metadata(t, proxy_map=proxy_map)
+                if not meta["is_cad_denominated"] and "USD" in fx_rates:
+                    loaded_prices.at[idx, "latest_price"] = (
+                        float(cast(float, loaded_prices.at[idx, "latest_price"]))
+                        * fx_rates["USD"]
+                    )
+        return loaded_prices, loaded_path
 
     derived = _extract_prices_from_source(
         snapshot=snapshot, reconciliation=reconciliation
@@ -550,6 +578,15 @@ def _resolve_latest_prices(
             file_prices, prices_path = _parse_latest_prices_csv(
                 collated_path, portfolio_name=portfolio_name
             )
+            if fx_rates:
+                for idx in file_prices.index:
+                    t = str(file_prices.at[idx, "ticker"])
+                    meta = get_ticker_metadata(t, proxy_map=proxy_map)
+                    if not meta["is_cad_denominated"] and "USD" in fx_rates:
+                        file_prices.at[idx, "latest_price"] = (
+                            float(cast(float, file_prices.at[idx, "latest_price"]))
+                            * fx_rates["USD"]
+                        )
             extra = file_prices[~file_prices["ticker"].isin(covered)]
             derived = pd.concat([derived, extra], ignore_index=True)
             covered = set(derived["ticker"].tolist())
@@ -1269,6 +1306,7 @@ def build_rebalance_plan(
     tax_profile: TaxProfile | None = None,
     asset_characteristics: dict[str, AssetTaxCharacteristics] | None = None,
     tax_weight: float = 0.3,
+    fx_rates: Mapping[str, float] | None = None,
 ) -> RebalancePlan:
     """Create buy recommendations from optimiser outputs and live holdings.
 
@@ -1399,6 +1437,8 @@ def build_rebalance_plan(
         snapshot=snapshot,
         reconciliation=reconciliation,
         target_tickers=target_tickers,
+        fx_rates=fx_rates,
+        proxy_map=proxy_map,
     )
 
     existing_cash_by_account: dict[str, float] = {}
@@ -2029,10 +2069,10 @@ def run_rebalance_cli(
     account_types: Mapping[str, str] | None = None
 
     try:
+        parsed_fx_rates = _parse_fx_flags(getattr(args, "fx_rates", None)) or None
         if args.holdings_json:
             holdings_mapping = _load_holdings_mapping(args.holdings_json)
         if getattr(args, "snapshot_csv", None) is not None:
-            fx_rates = _parse_fx_flags(getattr(args, "fx_rates", None))
             as_of = _parse_as_of(getattr(args, "as_of", None))
             cash = (
                 _parse_cash_json(args.cash)
@@ -2046,11 +2086,11 @@ def run_rebalance_cli(
                 args.snapshot_csv,
                 ticker_transform=ticker_transform,
                 as_of=as_of,
-                fx_rates=fx_rates,
+                fx_rates=parsed_fx_rates or {},
                 cash=cash,
             )
-        elif getattr(args, "fx_rates", None) or getattr(args, "cash", None):
-            raise DataValidationError("--fx and --cash require --snapshot-csv.")
+        elif getattr(args, "cash", None):
+            raise DataValidationError("--cash requires --snapshot-csv.")
 
         if getattr(args, "weights", None) is not None:
             target_weights = _resolve_cli_mapping_or_path(
@@ -2078,6 +2118,7 @@ def run_rebalance_cli(
             config_path=args.config,
             execution_config=execution_config,
             proxy_map=proxy_map,
+            fx_rates=parsed_fx_rates,
         )
     except (
         FileNotFoundError,

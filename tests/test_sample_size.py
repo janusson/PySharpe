@@ -181,12 +181,12 @@ class TestAnnualisedSharpeSE:
 
     def test_normal_distribution_baseline(self):
         """Under normality (skew=0, excess kurtosis=0), SE matches the
-        standard i.i.d. formula: sqrt((1 + 0.5*SR²) / n)."""
+        annualised asymptotic formula: sqrt(1 + 0.5*SR²)."""
         sr = 0.5
         se = _annualised_sharpe_se(
             sr, skewness=0.0, excess_kurtosis=0.0, periods_per_year=252
         )
-        expected = math.sqrt((1 + 0.5 * sr**2) / 252)
+        expected = math.sqrt(1 + 0.5 * sr**2)
         assert se == pytest.approx(expected)
 
     def test_negative_skewness_increases_se(self):
@@ -230,7 +230,7 @@ class TestAnnualisedSharpeSE:
         se = _annualised_sharpe_se(
             0.0, skewness=0.0, excess_kurtosis=0.0, periods_per_year=252
         )
-        expected = math.sqrt(1.0 / 252)
+        expected = math.sqrt(1.0)
         assert se == pytest.approx(expected)
 
     def test_zero_variance_edge_case(self):
@@ -253,7 +253,7 @@ class TestCalculateMinBTL:
 
     def test_normal_baseline_single_trial(self):
         """Under normality with a single trial, verify against the closed-form
-        solution for known parameters."""
+        solution for known parameters: (z * sqrt(1 + 0.5*SR^2) / delta_sr)^2."""
         target_sr = 0.5
         benchmark_sr = 0.0
         skewness = 0.0
@@ -265,14 +265,21 @@ class TestCalculateMinBTL:
             target_sr, benchmark_sr, skewness, kurtosis, num_trials, confidence
         )
 
-        # Manual calculation.
+        # Manual calculation: for SR=0.5, V = 1 + 0.5*(0.25) = 1.125.
+        # z = norm.ppf(0.95) ≈ 1.644853.
+        # MinBTL = (1.644853 * sqrt(1.125) / 0.5)^2 ≈ 12.1758 years.
         z = norm.ppf(confidence)
-        variance_per_obs = 1 + 0.5 * target_sr**2
-        # SE per √year = sqrt(variance_per_obs / 252)
-        se_per_sqrt_year = math.sqrt(variance_per_obs / 252)
+        se_per_sqrt_year = math.sqrt(1 + 0.5 * target_sr**2)
         expected = (z * se_per_sqrt_year / (target_sr - benchmark_sr)) ** 2
 
         assert result == pytest.approx(expected)
+        assert result == pytest.approx(12.1758, rel=1e-3)
+
+    def test_strong_sharpe_min_btl_closed_form(self):
+        """For SR=1.0 vs 0.0, MinBTL should be approximately 4.06 years."""
+        result = calculate_min_btl(1.0, 0.0, 0.0, 0.0, num_trials=1)
+        # z = 1.644853, V = 1.5 -> (1.644853 * sqrt(1.5) / 1.0)^2 ≈ 4.0583 years.
+        assert result == pytest.approx(4.0583, rel=1e-3)
 
     def test_multiple_trials_increase_min_btl(self):
         """More parameter variations → higher z-score → longer MinBTL."""
@@ -313,17 +320,17 @@ class TestCalculateMinBTL:
         )
         assert btl_99 > btl_90
 
-    def test_monthly_frequency(self):
-        """Verify periods_per_year=12 yields a larger MinBTL than daily (252).
-        Fewer observations per year → higher uncertainty → longer MinBTL."""
+    def test_frequency_invariance_in_years(self):
+        """Under i.i.d. returns, the required track record length in years
+        is invariant to the sampling frequency (Lo 2002, Bailey & López de Prado 2014)."""
         btl_daily = calculate_min_btl(
             0.5, 0.0, 0.0, 0.0, num_trials=1, periods_per_year=252
         )
         btl_monthly = calculate_min_btl(
             0.5, 0.0, 0.0, 0.0, num_trials=1, periods_per_year=12
         )
-        # Monthly has fewer observations/year → larger SE → longer MinBTL.
-        assert btl_monthly > btl_daily
+        assert btl_daily == pytest.approx(btl_monthly)
+        assert btl_daily == pytest.approx(12.1758, rel=1e-3)
 
     # -- Input validation ----------------------------------------------------
 
@@ -389,9 +396,9 @@ class TestCompleteWorkflow:
         reliability = evaluate_trade_sample(trade_count=500, years_span=5.0)
         assert reliability.classification == "institutional"
 
-        # MinBTL for a reasonable strategy should be far less than 5 years.
-        btl = calculate_min_btl(0.8, 0.0, 0.0, 0.0, num_trials=5)
-        assert btl < 5.0  # Well within the available history.
+        # MinBTL for a strong strategy (SR 1.5) should be well within the 5-year history.
+        btl = calculate_min_btl(1.5, 0.0, 0.0, 0.0, num_trials=1)
+        assert btl < 5.0  # ~2.55 years, well within the available history.
 
     def test_low_count_long_duration_vs_high_count_short_duration(self):
         """Compare two regimes:

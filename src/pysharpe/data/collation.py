@@ -187,7 +187,27 @@ class CollationService:
                     )
 
                     # HistoryLinker returns a Series named ticker
-                    stitched_series = linker.get_stitched_series(ticker, start_date)
+                    effective_start = start if start is not None else start_date
+                    stitched_series = linker.get_stitched_series(
+                        ticker,
+                        start_date=effective_start,
+                        end_date=end,
+                    )
+                    idx_tz = getattr(stitched_series.index, "tz", None)
+                    if start is not None:
+                        start_ts = pd.to_datetime(start)
+                        if idx_tz is not None and getattr(start_ts, "tz", None) is None:
+                            start_ts = start_ts.tz_localize(idx_tz)
+                        stitched_series = stitched_series[
+                            stitched_series.index >= start_ts
+                        ]
+                    if end is not None:
+                        end_ts = pd.to_datetime(end)
+                        if idx_tz is not None and getattr(end_ts, "tz", None) is None:
+                            end_ts = end_ts.tz_localize(idx_tz)
+                        stitched_series = stitched_series[
+                            stitched_series.index <= end_ts
+                        ]
 
                     # Convert to dataframe to match fetch_history return type expected by this method
                     frame = stitched_series.to_frame(name="Close")

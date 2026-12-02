@@ -550,3 +550,32 @@ class TestDataStructures:
     def test_acb_position_zero_shares(self):
         pos = ACBPosition(ticker="VCN.TO", total_shares=0.0, total_cost=0.0)
         assert pos.acb_per_share == 0.0
+
+
+class TestDeferredSuperficialLoss:
+    """HIGH-9: Verify CRA ITA s. 53(1)(f) deferred superficial loss additions to ACB."""
+
+    def test_record_buy_with_deferred_loss(self):
+        tracker = ACBTracker()
+        # Buy 100 shares @ $10 with $200 denied superficial loss from prior sale
+        pos = tracker.record_buy(
+            "VCN.TO", 100.0, 10.0, date(2024, 1, 15), deferred_superficial_loss=200.0
+        )
+        assert pos.total_shares == 100.0
+        assert pos.total_cost == 1200.0  # 1000 + 200
+        assert pos.acb_per_share == 12.0
+
+    def test_add_deferred_loss_to_existing_position(self):
+        tracker = ACBTracker(initial_positions={"VCN.TO": (100.0, 1000.0)})
+        pos = tracker.add_deferred_superficial_loss("VCN.TO", 150.0)
+        assert pos.total_shares == 100.0
+        assert pos.total_cost == 1150.0
+        assert pos.acb_per_share == 11.5
+
+    def test_add_deferred_loss_invalid_raises(self):
+        tracker = ACBTracker()
+        with pytest.raises(ValueError, match="no shares currently held"):
+            tracker.add_deferred_superficial_loss("VCN.TO", 100.0)
+        tracker.record_buy("VCN.TO", 10.0, 10.0, date(2024, 1, 1))
+        with pytest.raises(ValueError, match="positive"):
+            tracker.add_deferred_superficial_loss("VCN.TO", -50.0)

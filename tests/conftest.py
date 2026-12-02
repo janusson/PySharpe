@@ -97,7 +97,7 @@ def _run_pyright() -> tuple[int, int, str]:
             timeout=120,
             cwd=str(_SRC_ROOT.parent),
         )
-        if result.returncode == 0 and result.stdout.strip():
+        if result.returncode in (0, 1) and result.stdout.strip():
             data = json.loads(result.stdout)
             errors = data["summary"]["errorCount"]
             warnings = data["summary"]["warningCount"]

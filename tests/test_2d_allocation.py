@@ -404,10 +404,43 @@ class TestAllocatorOverflow:
             f"Expected overflow rows; got {len(result)} rows (original: {original_len})"
         )
 
-        # At least one overflow row should target NON_REG
-        new_rows = result[result.index >= original_len]
-        non_reg_new = new_rows[new_rows["target_account"] == AccountType.NON_REG.value]
-        assert len(non_reg_new) > 0, "No new NON_REG overflow rows were created"
+        # Overflow must add at least one NON_REG row beyond the original set.
+        original_non_reg = int(
+            (df["target_account"] == AccountType.NON_REG.value).sum()
+        )
+        result_non_reg = int(
+            (result["target_account"] == AccountType.NON_REG.value).sum()
+        )
+        assert result_non_reg > original_non_reg, (
+            "No new NON_REG overflow rows were created"
+        )
+
+    def test_account_room_cap_respected_after_min_allocation(
+        self,
+        asset_chars: dict[str, AssetTaxCharacteristics],
+        tax_profile: TaxProfile,
+    ) -> None:
+        """Recommended dollars per account must not exceed configured room."""
+        df = _make_scored_df(tax_chars=asset_chars, tax_profile=tax_profile)
+
+        alloc_config = AllocationConfig(
+            available_contribution_room={AccountType.TFSA: 100.0},
+            tax_profile=tax_profile,
+            asset_characteristics=asset_chars,
+            min_allocation_dollars=1.0,
+        )
+
+        result = allocate_contribution(
+            df, contribution_dollars=10000.0, config=alloc_config
+        )
+
+        tfra_sum = result.loc[
+            result["target_account"] == AccountType.TFSA.value,
+            "recommended_allocation",
+        ].sum()
+        assert tfra_sum <= 100.0 + 1e-6, (
+            f"TFSA recommended {tfra_sum:.2f} exceeds room 100.00"
+        )
 
     def test_overflow_row_has_recalculated_score(
         self,
@@ -416,7 +449,6 @@ class TestAllocatorOverflow:
     ) -> None:
         """Overflow rows must have a valid opportunity_score."""
         df = _make_scored_df(tax_chars=asset_chars, tax_profile=tax_profile)
-        original_len = len(df)
 
         alloc_config = AllocationConfig(
             available_contribution_room={AccountType.TFSA: 50.0},
@@ -428,14 +460,40 @@ class TestAllocatorOverflow:
         result = allocate_contribution(
             df, contribution_dollars=5000.0, config=alloc_config
         )
-        new_rows = result[result.index >= original_len]
+        non_reg_rows = result[result["target_account"] == AccountType.NON_REG.value]
 
-        for _, row in new_rows.iterrows():
-            if row.get("target_account") == AccountType.NON_REG.value:
-                score = row.get("opportunity_score")
-                assert score is not None and not (
-                    isinstance(score, float) and np.isnan(score)
-                ), "Overflow row missing opportunity_score"
+        for _, row in non_reg_rows.iterrows():
+            score = row.get("opportunity_score")
+            assert score is not None and not (
+                isinstance(score, float) and np.isnan(score)
+            ), "NON_REG row missing opportunity_score"
+
+    def test_overflow_row_with_unassessed_distribution_yield_does_not_crash(
+        self,
+        asset_chars: dict[str, AssetTaxCharacteristics],
+        tax_profile: TaxProfile,
+    ) -> None:
+        """CRIT-1: Overflow with distribution_yield=None must not crash with DataValidationError."""
+        from dataclasses import replace
+
+        chars_none_yield = {
+            ticker: replace(char, distribution_yield=None)
+            for ticker, char in asset_chars.items()
+        }
+        df = _make_scored_df(tax_chars=chars_none_yield, tax_profile=tax_profile)
+
+        alloc_config = AllocationConfig(
+            available_contribution_room={AccountType.TFSA: 50.0},
+            tax_profile=tax_profile,
+            asset_characteristics=chars_none_yield,
+            min_allocation_dollars=1.0,
+        )
+
+        # Must not raise DataValidationError
+        result = allocate_contribution(
+            df, contribution_dollars=5000.0, config=alloc_config
+        )
+        assert len(result) > len(df)
 
     def test_non_reg_room_is_unlimited(
         self,

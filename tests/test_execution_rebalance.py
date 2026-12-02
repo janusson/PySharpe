@@ -1648,3 +1648,31 @@ def test_rebalance_main_rejects_bad_fx_flag(tmp_path, capsys):
     assert exit_code == 1
     assert captured.out.startswith("Error:")
     assert "CURRENCY=RATE" in captured.out
+
+
+def test_build_rebalance_plan_converts_usd_prices_with_fx_rates(tmp_path):
+    holdings = _write_holdings(
+        tmp_path / "holdings.csv",
+        [{"ticker": "VOO", "current_value": 0.0}],
+    )
+
+    plan = build_rebalance_plan(
+        "demo",
+        new_cash=1000.0,
+        holdings_csv=holdings,
+        target_weights={"VOO": 1.0},
+        latest_prices={"VOO": 500.0},
+        fx_rates={"USD": 1.40},
+        proxy_map={"VOO": {"is_us_domiciled": True, "is_cad_denominated": False}},
+        execution_config=ExecutionConfig(allow_fractional=False),
+    )
+
+    alloc = plan.allocations.iloc[0]
+    # 500 USD * 1.40 = 700 CAD per share
+    assert alloc["latest_price"] == pytest.approx(700.0)
+    # 1000 CAD / 700 CAD = 1 floored whole share
+    assert alloc["recommended_shares"] == 1.0
+    # Cost is 1 * 700 = 700 CAD
+    assert alloc["recommended_allocation"] == pytest.approx(700.0)
+    # Leftover cash is 1000 - 700 = 300 CAD
+    assert alloc["leftover_cash"] == pytest.approx(300.0)

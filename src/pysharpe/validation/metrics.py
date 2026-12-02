@@ -49,6 +49,7 @@ def compute_dsr(
     excess_kurtosis: float,
     sr_std: float = 1.0,
     theta: float = 1.0,
+    periods_per_year: int = 1,
 ) -> float:
     """Compute the Deflated Sharpe Ratio (DSR).
 
@@ -157,6 +158,9 @@ def compute_dsr(
     if theta < 1.0:
         raise ValueError(f"theta must be ≥ 1.0, got {theta}")
 
+    if periods_per_year < 1:
+        raise ValueError(f"periods_per_year must be ≥ 1, got {periods_per_year}")
+
     # ------------------------------------------------------------------
     # Lo (2002) autocorrelation adjustment — deflate the observed Sharpe
     # before deflation against the trial distribution.
@@ -185,9 +189,10 @@ def compute_dsr(
     # Standard error of the Sharpe ratio under non‑normality, evaluated at
     # the Lo-adjusted Sharpe ratio.
     # ------------------------------------------------------------------
-    # SE² = [1 − γ₃·SR_adj + (γ₄/4)·SR_adj²] / (T − 1)
+    # SE² = [1 − γ₃·SR_adj + (γ₄/4)·SR_adj²] / ((T − 1) / periods_per_year)
+    effective_t: float = (t_obs - 1) / periods_per_year
     variance: float = (1.0 - skew * sr_adj + (excess_kurtosis / 4.0) * sr_adj**2) / (
-        t_obs - 1
+        effective_t
     )
 
     if variance <= 0.0:
@@ -514,6 +519,7 @@ def compute_validation_metrics(
         excess_kurtosis=excess_kurt,
         sr_std=sr_std,
         theta=theta,
+        periods_per_year=periods_per_year,
     )
 
     return ValidationMetrics(

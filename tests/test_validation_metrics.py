@@ -707,9 +707,43 @@ class TestDSRLoAdjustment:
             t_obs=n,
             skew=float(ret_series.skew()),
             excess_kurtosis=float(ret_series.kurtosis()),
+            periods_per_year=_PERIODS_PER_YEAR,
         )
 
         # Autocorrelated returns → θ > 1 → adjusted DSR strictly lower.
         assert metrics.dsr < dsr_iid
         # The Lo-adjusted Sharpe must match raw/√θ.
         assert metrics.lo_adjusted_sharpe < metrics.raw_sharpe
+
+
+def test_dsr_periods_per_year_scales_standard_error():
+    """HIGH-3: Annualized Sharpe standard error scales with periods_per_year."""
+    observed_sr = 1.2
+    n_trials = 10
+    t_obs = 504  # 2 years daily
+    skew = -0.2
+    excess_kurtosis = 0.5
+
+    # With periods_per_year=1, sample size in denominator is 503
+    dsr_p1 = compute_dsr(
+        observed_sr=observed_sr,
+        n_trials=n_trials,
+        t_obs=t_obs,
+        skew=skew,
+        excess_kurtosis=excess_kurtosis,
+        periods_per_year=1,
+    )
+
+    # With periods_per_year=252, effective sample size in denominator is 503 / 252 ~ 2 years
+    # Larger standard error -> z-score closer to 0 -> DSR closer to 0.5
+    dsr_p252 = compute_dsr(
+        observed_sr=observed_sr,
+        n_trials=n_trials,
+        t_obs=t_obs,
+        skew=skew,
+        excess_kurtosis=excess_kurtosis,
+        periods_per_year=252,
+    )
+
+    assert dsr_p1 != dsr_p252
+    assert 0.0 <= dsr_p252 <= 1.0

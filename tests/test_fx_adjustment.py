@@ -19,7 +19,7 @@ from unittest.mock import MagicMock
 import pandas as pd
 import pytest
 
-from pysharpe.data.fetcher import apply_fx_conversion
+from pysharpe.data.fetcher import align_fx_rates, apply_fx_conversion
 
 
 def test_apply_fx_conversion_no_conversion_needed(monkeypatch: pytest.MonkeyPatch):
@@ -346,3 +346,21 @@ def test_apply_fx_conversion_stale_fx_unsorted_preserves_prefix_invariance(
     pd.testing.assert_frame_equal(
         full_result.loc[full_result.index <= dates[1]].sort_index(), prefix_result
     )
+
+
+def test_align_fx_rates_preserves_intermediate_holiday_quotes():
+    """HIGH-5: FX quotes on target exchange holidays must be retained and forward-filled."""
+    # Target closed on Jan 3 (e.g. Canadian holiday)
+    target_dates = pd.to_datetime(["2023-01-02", "2023-01-04"])
+    # FX rates published on Jan 2 (1.30) and Jan 3 (1.35), but not Jan 4
+    fx_series = pd.Series(
+        [1.30, 1.35],
+        index=pd.to_datetime(["2023-01-02", "2023-01-03"]),
+    )
+
+    aligned = align_fx_rates(fx_series, target_dates)
+
+    # On Jan 2: 1.30
+    assert aligned.loc[pd.Timestamp("2023-01-02")] == pytest.approx(1.30)
+    # On Jan 4: must use the latest available rate (1.35 from Jan 3), NOT stale 1.30 from Jan 2
+    assert aligned.loc[pd.Timestamp("2023-01-04")] == pytest.approx(1.35)
