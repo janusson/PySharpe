@@ -155,3 +155,69 @@ def test_repeat_call_is_identical():
     first = allocate_contribution(df, 1000.0, config)
     second = allocate_contribution(df, 1000.0, config)
     pd.testing.assert_frame_equal(first, second)
+
+
+# ---------------------------------------------------------------------------
+# Hand-computed fixtures (SYNTHETIC).  Expected values are literals derived
+# on paper, not by calling the code under test.
+#
+# need_i = underweight_i * (valuation_epsilon[0.1] + valuation_i)
+#   A: 0.2 * (0.1 + 0.4) = 0.10     B: 0.1 * (0.1 + 0.4) = 0.05
+#   C: 0.1 * (0.1 + 0.9) = 0.10     total 0.25
+# On a $1,000 contribution: A $400, B $200, C $400.
+# ---------------------------------------------------------------------------
+
+
+def _hand_df() -> pd.DataFrame:
+    def r(t, acct, under, val, score):
+        return {
+            "ticker": t,
+            "current_value": 1000.0,
+            "target_account": acct,
+            "underweight": under,
+            "valuation_score": val,
+            "opportunity_score": score,
+        }
+
+    return pd.DataFrame(
+        [
+            r("A", "TFSA", 0.2, 0.4, 0.9),
+            r("B", "RRSP", 0.1, 0.4, 0.8),
+            r("C", "NON_REG", 0.1, 0.9, 0.7),
+        ]
+    )
+
+
+def _by_ticker_account(result: pd.DataFrame) -> dict[tuple[str, str], float]:
+    grouped = result.groupby(["ticker", "target_account"])["recommended_allocation"]
+    return {k: float(v) for k, v in grouped.sum().items()}
+
+
+def test_hand_computed_spillover_split():
+    # A: $400 need, TFSA room $150 -> $150 TFSA + $250 NON_REG (both >= $25).
+    config = AllocationConfig(
+        account_room={AccountType.TFSA: 150.0, AccountType.RRSP: 500.0}
+    )
+    result = allocate_contribution(_hand_df(), 1000.0, config)
+    got = _by_ticker_account(result)
+    assert got[("A", "TFSA")] == pytest.approx(150.0)
+    assert got[("A", "NON_REG")] == pytest.approx(250.0)
+    assert got[("B", "RRSP")] == pytest.approx(200.0)
+    assert got[("C", "NON_REG")] == pytest.approx(400.0)
+    assert result.attrs["unallocated_cash"] == pytest.approx(0.0)
+
+
+def test_hand_computed_minimum_filter_then_whole_order_spillover():
+    # min $250: B ($200) is dropped; A and C re-normalise 400:400 -> $500 each.
+    # A's TFSA room $150 < $250 minimum, so A's whole $500 goes to NON_REG.
+    config = AllocationConfig(
+        account_room={AccountType.TFSA: 150.0, AccountType.RRSP: 500.0},
+        min_allocation_dollars=250.0,
+    )
+    result = allocate_contribution(_hand_df(), 1000.0, config)
+    got = _by_ticker_account(result)
+    assert got.get(("A", "TFSA"), 0.0) == pytest.approx(0.0)
+    assert got[("A", "NON_REG")] == pytest.approx(500.0)
+    assert got.get(("B", "RRSP"), 0.0) == pytest.approx(0.0)
+    assert got[("C", "NON_REG")] == pytest.approx(500.0)
+    assert result.attrs["unallocated_cash"] == pytest.approx(0.0)
