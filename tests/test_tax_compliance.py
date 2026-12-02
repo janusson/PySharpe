@@ -1291,21 +1291,23 @@ def test_importing_guardrails_before_execution_does_not_cycle():
     )
     assert proc.returncode == 0, proc.stderr
 
+
 def test_no_cash_multiplication():
     guardrail = SuperficialLossGuardrail()
     day = _d(0)
-    
+
     proposed = [
         _sell("VFV.TO", day, price=90.0, acb_per_share=100.0, account="NON_REG"),
         _sell("VFV.TO", day, price=90.0, acb_per_share=100.0, account="NON_REG"),
         _buy("VOO", day, account="TFSA", price=100.0, shares=10.0),
     ]
-    
+
     validated, violations = guardrail.validate_trade_slate(
-        proposed,
-        opportunity_ranking={"VDY.TO": 0.9}
+        proposed, opportunity_ranking={"VDY.TO": 0.9}
     )
-    
+
     rerouted_buys = [t for t in validated if t.action == "BUY"]
     assert len(rerouted_buys) == 1
-    assert rerouted_buys[0].total_amount == 1000.0, f"Expected 1000.0, got {rerouted_buys[0].total_amount}"
+    assert rerouted_buys[0].total_amount == 1000.0, (
+        f"Expected 1000.0, got {rerouted_buys[0].total_amount}"
+    )

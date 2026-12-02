@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Convergence of #148/#149/#150/#152.** Allocator rejects unknown account
+  labels and invalid/ambiguous contribution room, keeps minimum orders
+  authoritative after spillover, reports `unallocated_cash`, and breaks score
+  ties deterministically. The superficial-loss guardrail blocks every position
+  of a repeated record, rejects unknown account labels, and exposes
+  `last_unrouted_cash`. See `docs/GOTCHAS.md`.
+
 - **Contribution room stays a hard cap.** `allocate_contribution` no longer
   re-normalises the capped allocation from the uncapped need vector. The
   minimum-allocation policy is now applied to each row's raw need *before* the

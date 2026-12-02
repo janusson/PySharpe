@@ -153,6 +153,12 @@ your change instead of the full suite every time.
 ## `test_cash_flow_rebalance.py`
 - `pysharpe.execution.cash_flow_rebalance` (multi-account contribution routing, taxable-sale guardrails)
 
+## `test_allocation_invariants.py`
+- `pysharpe.execution.allocator` financial invariants (conservation, room caps, min order, determinism)
+
+## `test_superficial_loss_reroute_integrity.py`
+- `pysharpe.guardrails.tax_compliance` reroute cash conservation and account-label rejection
+
 ## `test_tax_compliance.py`
 - `pysharpe.guardrails.tax_compliance` (ACB tracking, superficial-loss interlock, multi-account validation)
 

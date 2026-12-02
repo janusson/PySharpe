@@ -1,5 +1,28 @@
 # Gotchas
 
+### 2026 — Convergence qualification of #148/#149/#150/#152
+
+- Allocator: an unrecognised `target_account` or an unknown/negative/non-finite/
+  duplicate `available_contribution_room` entry used to be treated as
+  *unlimited NON_REG room* (or silently dropped).  Both now raise
+  `DataValidationError` via the single `_normalize_account` classifier.
+- Allocator: a room-split that leaves a registered or overflow fragment below
+  `min_allocation_dollars` sends the whole amount to NON_REG (room untouched).
+  A contribution below the minimum order is reported in
+  `result.attrs["unallocated_cash"]`; `sum(recommended) + unallocated ==
+  contribution`.  Ties in `opportunity_score` break on (ticker, account), not
+  input order.
+- Guardrail: the same frozen `TransactionRecord` object listed twice in a
+  slate had only its first position blocked (cash duplicated); unknown
+  account labels on a SELL skipped screening; unroutable blocked cash vanished.
+  All positions are now blocked, unknown labels raise on
+  `record_transaction(s)` / `validate_trade_slate`, and unrouted cash is
+  exposed as `SuperficialLossGuardrail.last_unrouted_cash`.
+- Scope: this is conservative transaction planning, not CRA adjudication
+  (no ACB-based denial amounts, no affiliated-person or partial-loss rules).
+- Tests: `tests/test_allocation_invariants.py`,
+  `tests/test_superficial_loss_reroute_integrity.py`.
+
 ### 2026 — Minimum-allocation renormalisation refunded capped contribution room
 
 - Symptom: `allocate_contribution` recommended more than a registered

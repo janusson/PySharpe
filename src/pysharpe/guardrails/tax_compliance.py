@@ -38,7 +38,11 @@ from datetime import date, timedelta
 from typing import Any
 
 from pysharpe.execution.tax_tracker import ACBPosition
-from pysharpe.optimization.tax_location import AccountType, _classify_account
+from pysharpe.optimization.tax_location import (
+    AccountType,
+    _classify_account,
+    _normalize_account,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -499,6 +503,15 @@ class ACBTracker:
 # ---------------------------------------------------------------------------
 
 
+def _require_known_account(txn: TransactionRecord) -> None:
+    """Reject trades whose account label cannot be classified.
+
+    An unclassifiable SELL would otherwise skip superficial-loss screening
+    (it is neither NON_REG nor sheltered), so the label must resolve.
+    """
+    _normalize_account(txn.account_type)
+
+
 class SuperficialLossGuardrail:
     """Enforce CRA superficial loss rules across multi-account portfolios.
 
@@ -537,6 +550,9 @@ class SuperficialLossGuardrail:
             raise ValueError(f"window_days must be >= 1; got {window_days}.")
         self.window_days: int = window_days
         self._history: list[TransactionRecord] = []
+        # Blocked cash the last validate_trade_slate() call could not re-route:
+        # (account_type, date, blocked ticker, amount).  Reset on every call.
+        self.last_unrouted_cash: list[tuple[str, date, str, float]] = []
 
     # -- Read-only accessors ---------------------------------------------------
 
@@ -560,6 +576,7 @@ class SuperficialLossGuardrail:
         txn : TransactionRecord
             The trade to record.
         """
+        _require_known_account(txn)
         self._history.append(txn)
 
     def record_transactions(self, txns: list[TransactionRecord]) -> None:
@@ -570,6 +587,8 @@ class SuperficialLossGuardrail:
         txns : list[TransactionRecord]
             Trades to record.
         """
+        for txn in txns:
+            _require_known_account(txn)
         self._history.extend(txns)
 
     # -- Identical-property resolution -----------------------------------------
@@ -755,6 +774,9 @@ class SuperficialLossGuardrail:
               purchases removed and (optionally) re-routed.
             - **violations**: All detected superficial loss violations.
         """
+        self.last_unrouted_cash = []
+        for txn in proposed_trades:
+            _require_known_account(txn)
         violations = self.detect_violations(proposed_trades)
 
         if not violations:
@@ -768,10 +790,11 @@ class SuperficialLossGuardrail:
 
         for violation in violations:
             buy = violation.conflicting_buy
+            # Every position holding this record is blocked: the same frozen
+            # record object may legitimately appear in a slate more than once.
             for position, txn in enumerate(proposed_trades):
                 if txn is buy:
                     blocked_positions.add(position)
-                    break
 
         blocked_purchases: list[TransactionRecord] = [
             proposed_trades[pos] for pos in sorted(blocked_positions)
@@ -794,16 +817,23 @@ class SuperficialLossGuardrail:
         # for the same ticker is aggregated into one replacement order that
         # inherits the account wrapper and trade date of the first blocked
         # purchase.
-        if opportunity_ranking and blocked_purchases:
-            for buy in blocked_purchases:
+        for buy in blocked_purchases:
+            if opportunity_ranking:
                 validated = self._reroute_cash(
                     blocked_buy=buy,
                     cash_amount=buy.total_amount,
                     validated=validated,
                     opportunity_ranking=opportunity_ranking,
                 )
+            else:
+                self._record_unrouted(buy, buy.total_amount)
 
         return validated, violations
+
+    def _record_unrouted(self, blocked_buy: TransactionRecord, amount: float) -> None:
+        self.last_unrouted_cash.append(
+            (blocked_buy.account_type, blocked_buy.date, blocked_buy.ticker, amount)
+        )
 
     def _reroute_cash(
         self,
@@ -859,6 +889,7 @@ class SuperficialLossGuardrail:
                 cash_amount,
                 blocked_buy.ticker,
             )
+            self._record_unrouted(blocked_buy, cash_amount)
             return validated
 
         # Try to add to the best existing BUY in the validated slate first
