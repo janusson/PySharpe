@@ -1,10 +1,13 @@
 """CRA Superficial Loss compliance interlock for Canadian multi-account portfolios.
 
 Provides ACB tracking with commission support for Non-Registered accounts and
-a ``SuperficialLossGuardrail`` that validates proposed trade slates against
-the CRA superficial loss rules across registered wrappers (TFSA, FHSA, RRSP,
-LIRA, RRIF, RESP) and Non-Registered accounts per ITA s. 54 (superficial loss
-definition).
+a ``SuperficialLossGuardrail`` that validates proposed trade slates.
+
+Disclaimer:
+This module provides a conservative transaction-planning interlock, not a
+complete legal determination of superficial loss under ITA s. 54. It cannot
+track transactions by spouses, affiliated corporations, or external brokerages,
+and thus does not provide comprehensive CRA compliance advice.
 
 Key Concepts
 ------------
@@ -762,15 +765,17 @@ class SuperficialLossGuardrail:
         # (ticker, date, account) would also drop an unrelated same-day SELL
         # of the blocked ticker, removing its proceeds from the plan.
         blocked_positions: set[int] = set()
-        blocked_purchases: list[TransactionRecord] = []
 
         for violation in violations:
             buy = violation.conflicting_buy
             for position, txn in enumerate(proposed_trades):
                 if txn is buy:
                     blocked_positions.add(position)
-                    blocked_purchases.append(buy)
                     break
+
+        blocked_purchases: list[TransactionRecord] = [
+            proposed_trades[pos] for pos in sorted(blocked_positions)
+        ]
 
         validated: list[TransactionRecord] = [
             txn
@@ -873,7 +878,10 @@ class SuperficialLossGuardrail:
                     best_ticker,
                 )
                 validated[i] = dataclasses.replace(
-                    txn, total_amount=txn.total_amount + cash_amount
+                    txn,
+                    total_amount=txn.total_amount + cash_amount,
+                    shares=0.0,
+                    price_per_share=0.0,
                 )
                 return validated
 
