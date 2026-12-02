@@ -92,10 +92,21 @@ class AllocationConfig:
             object.__setattr__(
                 self, "weight_tax_efficiency", self.weight_capital_efficiency
             )
-        if self.account_room and not self.available_contribution_room:
-            object.__setattr__(
-                self, "available_contribution_room", dict(self.account_room)
-            )
+
+        raw_room = self.available_contribution_room or self.account_room
+        if raw_room:
+            normalized_room = {}
+            for k, v in raw_room.items():
+                if isinstance(k, AccountType):
+                    normalized_room[k] = float(v)
+                else:
+                    try:
+                        normalized_room[AccountType(str(k).upper().strip())] = float(v)
+                    except ValueError:
+                        pass
+            object.__setattr__(self, "available_contribution_room", normalized_room)
+        else:
+            object.__setattr__(self, "available_contribution_room", {})
 
 
 # ---------------------------------------------------------------------------
@@ -398,8 +409,8 @@ def _deployable_needs(
 
     Rows whose raw need does not reach ``min_allocation_dollars`` are not
     funded; the survivors are re-normalised so the whole contribution is
-    deployed.  When no row clears the threshold the largest need receives the
-    entire contribution.  Applying this before room caps keeps the cap
+    deployed.  When no row clears the threshold, the contribution is left
+    unallocated.  Applying this before room caps keeps the cap
     arithmetic authoritative.
     """
     need = df["raw_allocation"].fillna(0.0).astype(float)
@@ -407,9 +418,7 @@ def _deployable_needs(
     if kept.sum() > 0:
         return kept / kept.sum() * contribution_dollars
 
-    funded = pd.Series(0.0, index=df.index)
-    funded.at[need.idxmax()] = contribution_dollars
-    return funded
+    return pd.Series(0.0, index=df.index)
 
 
 def _allocate_with_dynamic_reroute(
@@ -466,7 +475,10 @@ def _allocate_with_dynamic_reroute(
         if unprocessed.empty:
             break
 
-        unprocessed = unprocessed.sort_values("opportunity_score", ascending=False)
+        unprocessed = unprocessed.assign(_tie_breaker=unprocessed.index)
+        unprocessed = unprocessed.sort_values(
+            ["opportunity_score", "_tie_breaker"], ascending=[False, True]
+        )
         top_idx = unprocessed.index[0]
         row = df.loc[top_idx]
         raw = float(amounts.get(top_idx, 0.0))
