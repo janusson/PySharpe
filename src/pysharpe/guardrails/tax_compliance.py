@@ -1,9 +1,13 @@
 """CRA Superficial Loss compliance interlock for Canadian multi-account portfolios.
 
 Provides ACB tracking with commission support for Non-Registered accounts and
-a ``SuperficialLossGuardrail`` that validates proposed trade slates against
-the CRA superficial loss rules across TFSA, RRSP, and Non-Registered account
-wrappers per ITA s. 54 (superficial loss definition).
+a ``SuperficialLossGuardrail`` that validates proposed trade slates.
+
+Disclaimer:
+This module provides a conservative transaction-planning interlock, not a
+complete legal determination of superficial loss under ITA s. 54. It cannot
+track transactions by spouses, affiliated corporations, or external brokerages,
+and thus does not provide comprehensive CRA compliance advice.
 
 Key Concepts
 ------------
@@ -34,6 +38,7 @@ from datetime import date, timedelta
 from typing import Any
 
 from pysharpe.execution.tax_tracker import ACBPosition
+from pysharpe.optimization.tax_location import AccountType, _classify_account
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +87,19 @@ def build_default_identical_map() -> dict[str, frozenset[str]]:
         Ticker → frozen set of ticker strings considered identical property.
     """
     return {k: frozenset(v) for k, v in _DEFAULT_IDENTICAL_MAP.items()}
+
+
+# ---------------------------------------------------------------------------
+# Account-wrapper classification
+# ---------------------------------------------------------------------------
+
+# A superficial loss is denied when identical property is acquired in *any*
+# account, but the consequence differs by wrapper: a registered purchase
+# permanently denies the loss, while a taxable purchase adds the denied loss to
+# the replacement shares' ACB (handled by the ACB tracker, not by re-routing).
+# Both properties resolve through ``tax_location._classify_account`` so their
+# wrappers cannot drift from the labels the rest of PySharpe accepts.
+_RESP_LABEL: str = "RESP"
 
 
 # ---------------------------------------------------------------------------
@@ -143,18 +161,17 @@ class TransactionRecord:
     @property
     def is_tax_sheltered(self) -> bool:
         """True if this trade occurred in a registered (sheltered) account."""
-        return self.account_type.upper() in {"TFSA", "RRSP", "FHSA", "RESP", "LIRA"}
+        resolved = _classify_account(self.account_type)
+        if resolved is not None:
+            return resolved is not AccountType.NON_REG
+        # Unknown accounts default to True (tax-sheltered) so they cannot
+        # silently skip the superficial loss check.
+        return True
 
     @property
     def is_non_reg(self) -> bool:
         """True if this trade occurred in a Non-Registered (taxable) account."""
-        return self.account_type.upper() in {
-            "NON_REG",
-            "NON-REG",
-            "NONREG",
-            "MARGIN",
-            "CASH",
-        }
+        return _classify_account(self.account_type) is AccountType.NON_REG
 
 
 @dataclass(frozen=True)
@@ -695,17 +712,12 @@ class SuperficialLossGuardrail:
                 )
 
         # Deduplicate
-        seen: set[tuple] = set()
+        seen: set[int] = set()
         unique: list[SuperficialLossViolation] = []
         for v in violations:
-            key = (
-                v.sell_trade.date,
-                v.sell_trade.ticker,
-                v.sell_trade.account_type,
-                v.conflicting_buy.date,
-                v.conflicting_buy.ticker,
-                v.conflicting_buy.account_type,
-            )
+            # We must use object identity of the transaction records to allow
+            # identical duplicate records to each be flagged independently.
+            key = (id(v.sell_trade), id(v.conflicting_buy))
             if key not in seen:
                 seen.add(key)
                 unique.append(v)
@@ -725,7 +737,8 @@ class SuperficialLossGuardrail:
         is removed from the slate.  If *opportunity_ranking* is provided
         (mapping ticker → score), the cash from the blocked purchase is
         re-routed to the highest-ranking underweight asset that is NOT
-        identical property to the sold security.
+        identical property to the sold security, in the same account and on
+        the same trade date as the purchase it replaces.
 
         Parameters
         ----------
@@ -747,49 +760,54 @@ class SuperficialLossGuardrail:
         if not violations:
             return list(proposed_trades), []
 
-        # Build a set of (ticker, date, account_type) keys to block
-        blocked_keys: set[tuple[str, date, str]] = set()
-        blocked_cash: dict[str, float] = {}  # ticker → blocked dollar amount
+        # Identify the exact proposed purchases that must be blocked.  The
+        # selection is by position in the caller's slate: keying on
+        # (ticker, date, account) would also drop an unrelated same-day SELL
+        # of the blocked ticker, removing its proceeds from the plan.
+        blocked_positions: set[int] = set()
 
-        for v in violations:
-            buy = v.conflicting_buy
-            # Only block if the buy is in the proposed slate
-            if buy in proposed_trades:
-                blocked_keys.add((buy.ticker, buy.date, buy.account_type))
-                blocked_cash[buy.ticker] = (
-                    blocked_cash.get(buy.ticker, 0.0) + buy.total_amount
-                )
+        for violation in violations:
+            buy = violation.conflicting_buy
+            for position, txn in enumerate(proposed_trades):
+                if txn is buy:
+                    blocked_positions.add(position)
+                    break
 
-        # Filter out blocked trades
-        validated: list[TransactionRecord] = []
-        for txn in proposed_trades:
-            key = (txn.ticker, txn.date, txn.account_type)
-            if key in blocked_keys:
-                logger.warning(
-                    "Blocked %s %s in %s: triggers superficial loss rule.",
-                    txn.action,
-                    txn.ticker,
-                    txn.account_type,
-                )
-                continue
-            validated.append(txn)
+        blocked_purchases: list[TransactionRecord] = [
+            proposed_trades[pos] for pos in sorted(blocked_positions)
+        ]
 
-        # Re-route blocked cash to next-best non-identical assets
-        if opportunity_ranking and blocked_cash:
-            for sold_ticker, cash_amount in blocked_cash.items():
-                rerouted = self._reroute_cash(
-                    sold_ticker=sold_ticker,
-                    cash_amount=cash_amount,
+        validated: list[TransactionRecord] = [
+            txn
+            for position, txn in enumerate(proposed_trades)
+            if position not in blocked_positions
+        ]
+        for txn in blocked_purchases:
+            logger.warning(
+                "Blocked %s %s in %s: triggers superficial loss rule.",
+                txn.action,
+                txn.ticker,
+                txn.account_type,
+            )
+
+        # Re-route blocked cash to next-best non-identical assets.  Cash blocked
+        # for the same ticker is aggregated into one replacement order that
+        # inherits the account wrapper and trade date of the first blocked
+        # purchase.
+        if opportunity_ranking and blocked_purchases:
+            for buy in blocked_purchases:
+                validated = self._reroute_cash(
+                    blocked_buy=buy,
+                    cash_amount=buy.total_amount,
                     validated=validated,
                     opportunity_ranking=opportunity_ranking,
                 )
-                validated.extend(rerouted)
 
         return validated, violations
 
     def _reroute_cash(
         self,
-        sold_ticker: str,
+        blocked_buy: TransactionRecord,
         cash_amount: float,
         validated: list[TransactionRecord],
         opportunity_ranking: dict[str, float],
@@ -798,9 +816,11 @@ class SuperficialLossGuardrail:
 
         Parameters
         ----------
-        sold_ticker : str
-            The ticker that was sold at a loss (whose identical-property group
-            must be avoided).
+        blocked_buy : TransactionRecord
+            The purchase that was removed from the slate.  Its identical-property
+            group is avoided, and its account wrapper and trade date are
+            inherited by the replacement order so the re-routed cash is not
+            moved to a different account or day.
         cash_amount : float
             Dollar amount to re-route.
         validated : list[TransactionRecord]
@@ -812,15 +832,24 @@ class SuperficialLossGuardrail:
         Returns
         -------
         list[TransactionRecord]
-            Newly created BUY transactions for the re-routed cash.
+            Updated validated trade slate.
         """
-        identical_group = self.get_identical_tickers(sold_ticker)
+        import dataclasses
+
+        identical_group = self.get_identical_tickers(blocked_buy.ticker)
+
+        # To prevent rerouting to a ticker that also triggers a superficial loss,
+        # we must find all tickers that had a loss sell in the 30 day window.
+        loss_sell_identicals: set[str] = set()
+        for txn in self.get_trades_in_window(blocked_buy.date) + validated:
+            if txn.is_non_reg and txn.is_loss:
+                loss_sell_identicals.update(self.get_identical_tickers(txn.ticker))
 
         # Find non-identical candidates sorted by opportunity score descending
         candidates = [
             (ticker, score)
             for ticker, score in opportunity_ranking.items()
-            if ticker not in identical_group
+            if ticker not in identical_group and ticker not in loss_sell_identicals
         ]
         candidates.sort(key=lambda x: x[1], reverse=True)
 
@@ -828,35 +857,46 @@ class SuperficialLossGuardrail:
             logger.warning(
                 "No non-identical assets available to re-route $%.2f from %s.",
                 cash_amount,
-                sold_ticker,
+                blocked_buy.ticker,
             )
-            return []
+            return validated
 
         # Try to add to the best existing BUY in the validated slate first
         best_ticker = candidates[0][0]
-        for txn in validated:
-            if txn.is_buy and txn.ticker == best_ticker and txn.is_tax_sheltered:
-                # Cannot mutate frozen dataclass — flag for caller
+        for i, txn in enumerate(validated):
+            if (
+                txn.is_buy
+                and txn.ticker == best_ticker
+                and txn.is_tax_sheltered
+                and txn.date == blocked_buy.date
+                and txn.account_type == blocked_buy.account_type
+            ):
                 logger.info(
-                    "Re-route $%.2f from %s → %s (already in slate).",
+                    "Re-route $%.2f from %s → %s (increased existing order).",
                     cash_amount,
-                    sold_ticker,
+                    blocked_buy.ticker,
                     best_ticker,
                 )
-                return []
+                validated[i] = dataclasses.replace(
+                    txn,
+                    total_amount=txn.total_amount + cash_amount,
+                    shares=0.0,
+                    price_per_share=0.0,
+                )
+                return validated
 
         # Create a new BUY transaction for the best candidate
         logger.info(
             "Re-route $%.2f from %s → %s (new buy).",
             cash_amount,
-            sold_ticker,
+            blocked_buy.ticker,
             best_ticker,
         )
         # We don't know price/share, so record as a cash-amount transaction
         rerouted = TransactionRecord(
             ticker=best_ticker,
-            date=date.today(),
-            account_type="TFSA",  # Default to the same type that was blocked
+            date=blocked_buy.date,
+            account_type=blocked_buy.account_type,
             action="BUY",
             shares=0.0,  # Unknown — will be computed at execution
             price_per_share=0.0,
@@ -864,7 +904,8 @@ class SuperficialLossGuardrail:
             commission=0.0,
             realized_gain_loss=0.0,
         )
-        return [rerouted]
+        validated.append(rerouted)
+        return validated
 
     # -- Bulk operations -------------------------------------------------------
 

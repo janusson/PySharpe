@@ -11,6 +11,22 @@
   contribution itself ($1,100 of $1,000 in the presence of a below-minimum
   row). Rows below `min_allocation_dollars` are still dropped and their cash
   redistributed.
+- **One account-label classifier.** `tax_location._classify_account` is now the
+  single place that maps an account label (`"TFSA"`, `"Non-Reg"`, `"RRIF"`,
+  `"Unregistered"`, ...) to an `AccountType`, with `_normalize_account` keeping
+  the strict, raising contract for tax computation. `ExecutionConfig`,
+  `analysis.xray`, `rebalance`, `cash_flow_rebalance`, and the superficial-loss
+  guardrail all resolve through it, replacing four hand-written alias tables
+  that had drifted apart. `"NonReg"` is now accepted consistently as taxable.
+
+- **Superficial-loss guardrail covers every account wrapper.**
+  `TransactionRecord.is_tax_sheltered` / `is_non_reg` classified account labels
+  from hand-written lists that omitted RRIF and the taxable aliases (`Taxable`,
+  `Unregistered`) accepted elsewhere in PySharpe, so a Non-Registered loss sale
+  paired with an identical-property purchase in an RRIF — or a sale labelled
+  with an alias — reported no violation. Classification now derives from
+  `AccountType` plus those documented aliases, and a test fails if a new account
+  type is left unclassified.
 
 - **Portfolio X-ray.** `portfolio_xray` reports what a holdings snapshot implies
   rather than what happened: identical exposure across accounts (using the same

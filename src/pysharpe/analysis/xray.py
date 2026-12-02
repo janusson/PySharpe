@@ -35,10 +35,12 @@ from pysharpe.data.interop import HoldingsSnapshot
 from pysharpe.exceptions import DataValidationError
 from pysharpe.guardrails.tax_compliance import build_default_identical_map
 from pysharpe.optimization.tax_location import (
+    _ACCOUNT_LABEL_ALIASES,
     AccountType,
     AssetLocationEngine,
     AssetTaxCharacteristics,
     TaxProfile,
+    _classify_account,
 )
 
 #: Assumed marginal rate when the caller supplies none. Reported in the output.
@@ -47,32 +49,19 @@ _DEFAULT_MARGINAL_RATE = 0.40
 #: Default share of securities value above which a position is called out.
 _DEFAULT_CONCENTRATION_THRESHOLD = 0.25
 
-_NON_REG_ALIASES: dict[str, AccountType] = {
-    "NON-REG": AccountType.NON_REG,
-    "NONREG": AccountType.NON_REG,
-    "TAXABLE": AccountType.NON_REG,
-    "MARGIN": AccountType.NON_REG,
-    "UNREGISTERED": AccountType.NON_REG,
-    "CASH": AccountType.NON_REG,
-}
-
 #: Accounts with US treaty protection against foreign withholding tax.
 _TREATY_ACCOUNTS = frozenset({AccountType.RRSP, AccountType.LIRA, AccountType.RRIF})
 
 
 def _resolve_account_type(label: str) -> AccountType:
     """Map an account label to an :class:`AccountType` without silent defaulting."""
-    text = label.strip().upper()
-    try:
-        return AccountType(text)
-    except ValueError:
-        pass
-    if text in _NON_REG_ALIASES:
-        return _NON_REG_ALIASES[text]
+    resolved = _classify_account(label)
+    if resolved is not None:
+        return resolved
     allowed = ", ".join(member.value for member in AccountType)
     raise DataValidationError(
         f"Unknown account type {label!r}; expected one of {allowed} "
-        f"(aliases: {', '.join(sorted(_NON_REG_ALIASES))})."
+        f"(aliases: {', '.join(sorted(_ACCOUNT_LABEL_ALIASES))})."
     )
 
 
