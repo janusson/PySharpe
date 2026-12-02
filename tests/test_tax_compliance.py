@@ -600,8 +600,8 @@ class TestValidateTradeSlate:
         assert len(violations) == 1
         assert [(txn.ticker, txn.action) for txn in validated] == [("VOO", "SELL")]
 
-    def test_reroute_aggregates_blocked_cash_per_ticker(self):
-        """Two blocked purchases of the same ticker produce one rerouted buy."""
+    def test_reroute_processes_blocked_cash_per_purchase(self):
+        """Two blocked purchases of the same ticker produce distinct rerouted buys."""
         guardrail = SuperficialLossGuardrail()
         guardrail.record_transaction(_sell("VFV.TO", _d(-10), price=90.0))
 
@@ -615,9 +615,11 @@ class TestValidateTradeSlate:
 
         assert len(violations) == 2
         rerouted = [txn for txn in validated if txn.is_buy]
-        assert [txn.ticker for txn in rerouted] == ["VDY.TO"]
-        assert rerouted[0].total_amount == 800.0
+        assert [txn.ticker for txn in rerouted] == ["VDY.TO", "VDY.TO"]
+        assert rerouted[0].total_amount == 500.0
         assert rerouted[0].date == _d(0)
+        assert rerouted[1].total_amount == 300.0
+        assert rerouted[1].date == _d(1)
 
     def test_violation_message_content(self):
         guardrail = SuperficialLossGuardrail()
@@ -773,6 +775,108 @@ class TestTransactionRecord:
         for member in AccountType:
             record = _buy("VFV.TO", _d(0), account=member.value)
             assert record.is_non_reg != record.is_tax_sheltered, member
+
+    def test_unknown_account_labels_cannot_silently_disable_a_safety_critical_check(
+        self,
+    ):
+        record = _buy("VFV.TO", _d(0), account="UNKNOWN_ACCOUNT")
+        assert record.is_tax_sheltered
+        assert not record.is_non_reg
+
+
+# ===========================================================================
+# Superficial Loss Guardrail — bug fixes
+# ===========================================================================
+
+
+class TestSuperficialLossGuardrailBugFixes:
+    def test_rerouted_cash_remains_attributable_to_its_original_destination(self):
+        guard = SuperficialLossGuardrail()
+        sell = _sell("VFV.TO", _d(0), price=10.0, acb_per_share=20.0, account="NON_REG")
+        buy1 = _buy("VFV.TO", _d(1), account="TFSA", price=10.0, shares=50)
+        buy2 = _buy("VFV.TO", _d(2), account="RRSP", price=10.0, shares=50)
+
+        validated, violations = guard.validate_trade_slate(
+            proposed_trades=[sell, buy1, buy2], opportunity_ranking={"XEF.TO": 10.0}
+        )
+        rerouted = [v for v in validated if v.is_buy]
+        assert len(rerouted) == 2
+        assert rerouted[0].ticker == "XEF.TO"
+        assert rerouted[0].account_type == "TFSA"
+        assert rerouted[0].date == _d(1)
+        assert rerouted[1].ticker == "XEF.TO"
+        assert rerouted[1].account_type == "RRSP"
+        assert rerouted[1].date == _d(2)
+
+    def test_existing_replacement_buy_orders_do_not_cause_silent_cash_loss(self):
+        guard = SuperficialLossGuardrail()
+        sell = _sell("VFV.TO", _d(0), price=10.0, acb_per_share=20.0, account="NON_REG")
+        buy1 = _buy("VFV.TO", _d(1), account="TFSA", price=10.0, shares=50)
+        buy_xef = _buy("XEF.TO", _d(1), account="TFSA", price=10.0, shares=10)
+
+        validated, violations = guard.validate_trade_slate(
+            proposed_trades=[sell, buy1, buy_xef], opportunity_ranking={"XEF.TO": 10.0}
+        )
+        rerouted = [v for v in validated if v.is_buy]
+        assert len(rerouted) == 1
+        assert rerouted[0].ticker == "XEF.TO"
+        assert rerouted[0].total_amount == 600.0
+
+    def test_rerouted_orders_are_rechecked_against_applicable_guardrails(self):
+        guard = SuperficialLossGuardrail()
+        sell1 = _sell(
+            "VFV.TO", _d(0), price=10.0, acb_per_share=20.0, account="NON_REG"
+        )
+        sell2 = _sell(
+            "XEF.TO", _d(0), price=10.0, acb_per_share=20.0, account="NON_REG"
+        )
+        buy1 = _buy("VFV.TO", _d(1), account="TFSA", price=10.0, shares=50)
+
+        validated, violations = guard.validate_trade_slate(
+            proposed_trades=[sell1, sell2, buy1],
+            opportunity_ranking={"XEF.TO": 10.0, "XEC.TO": 5.0},
+        )
+        rerouted = [v for v in validated if v.is_buy]
+        assert len(rerouted) == 1
+        assert rerouted[0].ticker == "XEC.TO"
+
+    def test_missing_opportunity_candidates_does_not_crash(self):
+        guard = SuperficialLossGuardrail()
+        sell = _sell("VFV.TO", _d(0), price=10.0, acb_per_share=20.0, account="NON_REG")
+        buy = _buy("VFV.TO", _d(1), account="TFSA", price=10.0, shares=50)
+
+        validated, violations = guard.validate_trade_slate(
+            proposed_trades=[sell, buy],
+            opportunity_ranking={
+                "VOO": 10.0
+            },  # VOO is identical, so no valid candidates
+        )
+        assert len(violations) == 1
+        rerouted = [v for v in validated if v.is_buy]
+        assert len(rerouted) == 0
+
+    def test_duplicate_valued_transaction_records_and_repeated_validation(self):
+        guard = SuperficialLossGuardrail()
+        sell = _sell("VFV.TO", _d(0), price=10.0, acb_per_share=20.0, account="NON_REG")
+        buy1 = _buy("VFV.TO", _d(1), account="TFSA", price=10.0, shares=50)
+        buy2 = _buy("VFV.TO", _d(1), account="TFSA", price=10.0, shares=50)  # duplicate
+
+        # First validation
+        validated1, violations1 = guard.validate_trade_slate(
+            proposed_trades=[sell, buy1, buy2], opportunity_ranking={"XEF.TO": 10.0}
+        )
+        assert len(violations1) == 2
+        rerouted1 = [v for v in validated1 if v.is_buy]
+        assert len(rerouted1) == 1
+        assert rerouted1[0].ticker == "XEF.TO"
+        assert rerouted1[0].total_amount == 1000.0
+
+        # Repeated validation of the output should yield no new violations
+        validated2, violations2 = guard.validate_trade_slate(
+            proposed_trades=validated1, opportunity_ranking={"XEF.TO": 10.0}
+        )
+        assert len(violations2) == 0
+        assert len(validated2) == len(validated1)
 
 
 # ===========================================================================

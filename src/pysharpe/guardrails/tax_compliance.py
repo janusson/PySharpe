@@ -161,9 +161,9 @@ class TransactionRecord:
         resolved = _classify_account(self.account_type)
         if resolved is not None:
             return resolved is not AccountType.NON_REG
-        # RESP income is tax-deferred inside the plan; ``AccountType`` has no
-        # RESP member because the tax engine models retirement wrappers only.
-        return self.account_type.strip().upper() == _RESP_LABEL
+        # Unknown accounts default to True (tax-sheltered) so they cannot
+        # silently skip the superficial loss check.
+        return True
 
     @property
     def is_non_reg(self) -> bool:
@@ -709,17 +709,12 @@ class SuperficialLossGuardrail:
                 )
 
         # Deduplicate
-        seen: set[tuple] = set()
+        seen: set[int] = set()
         unique: list[SuperficialLossViolation] = []
         for v in violations:
-            key = (
-                v.sell_trade.date,
-                v.sell_trade.ticker,
-                v.sell_trade.account_type,
-                v.conflicting_buy.date,
-                v.conflicting_buy.ticker,
-                v.conflicting_buy.account_type,
-            )
+            # We must use object identity of the transaction records to allow
+            # identical duplicate records to each be flagged independently.
+            key = (id(v.sell_trade), id(v.conflicting_buy))
             if key not in seen:
                 seen.add(key)
                 unique.append(v)
@@ -795,21 +790,12 @@ class SuperficialLossGuardrail:
         # inherits the account wrapper and trade date of the first blocked
         # purchase.
         if opportunity_ranking and blocked_purchases:
-            representative: dict[str, TransactionRecord] = {}
-            blocked_cash: dict[str, float] = {}  # ticker → blocked dollar amount
             for buy in blocked_purchases:
-                representative.setdefault(buy.ticker, buy)
-                blocked_cash[buy.ticker] = (
-                    blocked_cash.get(buy.ticker, 0.0) + buy.total_amount
-                )
-            for ticker, cash_amount in blocked_cash.items():
-                validated.extend(
-                    self._reroute_cash(
-                        blocked_buy=representative[ticker],
-                        cash_amount=cash_amount,
-                        validated=validated,
-                        opportunity_ranking=opportunity_ranking,
-                    )
+                validated = self._reroute_cash(
+                    blocked_buy=buy,
+                    cash_amount=buy.total_amount,
+                    validated=validated,
+                    opportunity_ranking=opportunity_ranking,
                 )
 
         return validated, violations
@@ -841,15 +827,24 @@ class SuperficialLossGuardrail:
         Returns
         -------
         list[TransactionRecord]
-            Newly created BUY transactions for the re-routed cash.
+            Updated validated trade slate.
         """
+        import dataclasses
+
         identical_group = self.get_identical_tickers(blocked_buy.ticker)
+
+        # To prevent rerouting to a ticker that also triggers a superficial loss,
+        # we must find all tickers that had a loss sell in the 30 day window.
+        loss_sell_identicals: set[str] = set()
+        for txn in self.get_trades_in_window(blocked_buy.date) + validated:
+            if txn.is_non_reg and txn.is_loss:
+                loss_sell_identicals.update(self.get_identical_tickers(txn.ticker))
 
         # Find non-identical candidates sorted by opportunity score descending
         candidates = [
             (ticker, score)
             for ticker, score in opportunity_ranking.items()
-            if ticker not in identical_group
+            if ticker not in identical_group and ticker not in loss_sell_identicals
         ]
         candidates.sort(key=lambda x: x[1], reverse=True)
 
@@ -859,20 +854,28 @@ class SuperficialLossGuardrail:
                 cash_amount,
                 blocked_buy.ticker,
             )
-            return []
+            return validated
 
         # Try to add to the best existing BUY in the validated slate first
         best_ticker = candidates[0][0]
-        for txn in validated:
-            if txn.is_buy and txn.ticker == best_ticker and txn.is_tax_sheltered:
-                # Cannot mutate frozen dataclass — flag for caller
+        for i, txn in enumerate(validated):
+            if (
+                txn.is_buy
+                and txn.ticker == best_ticker
+                and txn.is_tax_sheltered
+                and txn.date == blocked_buy.date
+                and txn.account_type == blocked_buy.account_type
+            ):
                 logger.info(
-                    "Re-route $%.2f from %s → %s (already in slate).",
+                    "Re-route $%.2f from %s → %s (increased existing order).",
                     cash_amount,
                     blocked_buy.ticker,
                     best_ticker,
                 )
-                return []
+                validated[i] = dataclasses.replace(
+                    txn, total_amount=txn.total_amount + cash_amount
+                )
+                return validated
 
         # Create a new BUY transaction for the best candidate
         logger.info(
@@ -893,7 +896,8 @@ class SuperficialLossGuardrail:
             commission=0.0,
             realized_gain_loss=0.0,
         )
-        return [rerouted]
+        validated.append(rerouted)
+        return validated
 
     # -- Bulk operations -------------------------------------------------------
 
