@@ -21,6 +21,8 @@
 
 from __future__ import annotations
 
+from datetime import date
+
 import pandas as pd
 import pytest
 
@@ -31,6 +33,7 @@ from pysharpe.optimization.tax_location import (
     AssetTaxCharacteristics,
     ReturnBasis,
     TaxProfile,
+    _classify_account,
     _normalize_account,
     build_asset_characteristics,
     build_asset_characteristics_batch,
@@ -204,6 +207,86 @@ class TestNormalizeAccount:
     )
     def test_normalization(self, raw, expected):
         assert _normalize_account(raw) == expected
+
+    def test_unknown_label_raises(self):
+        with pytest.raises(DataValidationError, match="Unknown account"):
+            _normalize_account("TFSA-A")
+
+
+class TestClassifyAccount:
+    """The single account-label classifier every module resolves through."""
+
+    def test_every_account_type_round_trips(self):
+        for member in AccountType:
+            assert _classify_account(member.value) is member
+
+    @pytest.mark.parametrize("label", ["NONREG", "nonreg", "  Unregistered  "])
+    def test_aliases_resolve_to_non_reg(self, label):
+        assert _classify_account(label) is AccountType.NON_REG
+
+    @pytest.mark.parametrize("label", ["", "   ", "TFSA-A", "RRIF-2", "RESP"])
+    def test_unknown_labels_are_none_not_defaults(self, label):
+        """Unknown labels must not be coerced to a taxable account by accident."""
+        assert _classify_account(label) is None
+
+
+def _callers_agree(label: str) -> tuple[bool, bool, bool, bool]:
+    """Return (cash_flow taxable, config tax drag, xray type is NON_REG, guardrail taxable)."""
+    from pysharpe.analysis.xray import _resolve_account_type
+    from pysharpe.config import ExecutionConfig
+    from pysharpe.execution.cash_flow_rebalance import _is_taxable
+    from pysharpe.guardrails.tax_compliance import TransactionRecord
+
+    record = TransactionRecord(
+        ticker="VFV.TO",
+        date=date(2024, 6, 15),
+        account_type=label,
+        action="BUY",
+        shares=1.0,
+        price_per_share=100.0,
+        total_amount=100.0,
+    )
+    return (
+        _is_taxable(label),
+        ExecutionConfig(account_type=label).tax_drag_applies,
+        _resolve_account_type(label) is AccountType.NON_REG,
+        record.is_non_reg,
+    )
+
+
+class TestAccountLabelAgreement:
+    """Every module must classify the same label the same way.
+
+    The alias tables used to live in four places and had drifted (see
+    ``docs/GOTCHAS.md``). These assertions fail if any caller grows its own
+    table again.
+    """
+
+    @pytest.mark.parametrize(
+        "label", ["NON_REG", "Non-Reg", "NonReg", "Taxable", "UNREGISTERED"]
+    )
+    def test_taxable_aliases_agree_across_modules(self, label):
+        cash_flow, config_drag, xray, guardrail = _callers_agree(label)
+        assert cash_flow is True
+        assert xray is True
+        assert guardrail is True
+        assert config_drag is False
+
+    @pytest.mark.parametrize("label", ["TFSA", "FHSA"])
+    def test_no_treaty_accounts_agree_across_modules(self, label):
+        cash_flow, config_drag, xray, guardrail = _callers_agree(label)
+        assert cash_flow is False
+        assert xray is False
+        assert guardrail is False
+        assert config_drag is True
+
+    @pytest.mark.parametrize("label", ["RRSP", "LIRA", "RRIF"])
+    def test_treaty_accounts_agree_across_modules(self, label):
+        cash_flow, config_drag, xray, guardrail = _callers_agree(label)
+        assert cash_flow is False
+        assert xray is False
+        assert guardrail is False
+        assert config_drag is False
 
 
 # ---------------------------------------------------------------------------

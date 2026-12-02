@@ -14,7 +14,8 @@ your change instead of the full suite every time.
 
 ## `test_2d_allocation.py`
 - `pysharpe.config`
-- `pysharpe.execution.allocator`
+- `pysharpe.execution.allocator` (scoring, spillover loop, minimum-allocation
+  policy, contribution-room caps and total-contribution conservation)
 - `pysharpe.optimization.sharpe_optimizer`
 - `pysharpe.optimization.tax_location`
 
@@ -151,6 +152,12 @@ your change instead of the full suite every time.
 
 ## `test_cash_flow_rebalance.py`
 - `pysharpe.execution.cash_flow_rebalance` (multi-account contribution routing, taxable-sale guardrails)
+
+## `test_allocation_invariants.py`
+- `pysharpe.execution.allocator` financial invariants (conservation, room caps, min order, determinism)
+
+## `test_superficial_loss_reroute_integrity.py`
+- `pysharpe.guardrails.tax_compliance` reroute cash conservation and account-label rejection
 
 ## `test_tax_compliance.py`
 - `pysharpe.guardrails.tax_compliance` (ACB tracking, superficial-loss interlock, multi-account validation)

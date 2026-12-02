@@ -1,5 +1,88 @@
 # Gotchas
 
+### 2026 — Convergence qualification of #148/#149/#150/#152
+
+- Allocator: an unrecognised `target_account` or an unknown/negative/non-finite/
+  duplicate `available_contribution_room` entry used to be treated as
+  *unlimited NON_REG room* (or silently dropped).  Both now raise
+  `DataValidationError` via the single `_normalize_account` classifier.
+- Allocator: a room-split that leaves a registered or overflow fragment below
+  `min_allocation_dollars` sends the whole amount to NON_REG (room untouched).
+  A contribution below the minimum order is reported in
+  `result.attrs["unallocated_cash"]`; `sum(recommended) + unallocated ==
+  contribution`.  Ties in `opportunity_score` break on (ticker, account), not
+  input order.
+- Guardrail: the same frozen `TransactionRecord` object listed twice in a
+  slate had only its first position blocked (cash duplicated); unknown
+  account labels on a SELL skipped screening; unroutable blocked cash vanished.
+  All positions are now blocked, unknown labels raise on
+  `record_transaction(s)` / `validate_trade_slate`, and unrouted cash is
+  exposed as `SuperficialLossGuardrail.last_unrouted_cash`.
+- Scope: this is conservative transaction planning, not CRA adjudication
+  (no ACB-based denial amounts, no affiliated-person or partial-loss rules).
+- Tests: `tests/test_allocation_invariants.py`,
+  `tests/test_superficial_loss_reroute_integrity.py`.
+
+### 2026 — Minimum-allocation renormalisation refunded capped contribution room
+
+- Symptom: `allocate_contribution` recommended more than a registered
+  account's declared `available_contribution_room` (a $100 TFSA room received
+  $2,012), and in another shape deployed $1,100 of a $1,000 contribution.
+- Root cause: the account-aware branch (`_allocate_with_dynamic_reroute`)
+  capped each wrapper first, then `_apply_min_allocation` re-normalised
+  **`raw_allocation`** across every row at or above `min_allocation_dollars`
+  and overwrote `recommended_allocation`.  That pass discarded the room caps
+  *and* re-funded NON_REG spillover rows that had already been counted once,
+  so the total could exceed the contribution.  Location and extent of the
+  room caps must come from one funding vector, not from a post-hoc pass.
+- Fix: `_deployable_needs()` applies the minimum-allocation policy to the raw
+  need **before** any cap (rows below the threshold are unfunded and the rest
+  re-normalised to the contribution), and both branches consume that single
+  vector; the loop reads each row's budget from it rather than from the
+  reporting column `raw_allocation`.
+- Guard: any post-processing that rescales `recommended_allocation` must
+  prove `sum(recommended) <= contribution_dollars` and
+  `sum(recommended | account) <= room[account]`.  Never re-derive a capped
+  allocation from the uncapped need vector.
+- Regression tests: `tests/test_2d_allocation.py`
+  (`TestAllocatorRoomCompliance::test_recommended_allocation_never_exceeds_account_room`,
+  `::test_minimum_allocation_never_overspends_contribution`), plus the
+  positional row-detection repair in `TestAllocatorOverflow` (see below).
+- Related local artefact: `allocate_contribution` sorts its output, so an
+  appended spillover row cannot be identified by `index >= len(original)`.
+  `_overflow_rows()` in the test module detects them by the duplicated
+  `(ticker, target_account)` pair instead; the positional check silently
+  inspected the wrong rows (and made one test vacuous) once the sort order was
+  corrected.
+### 2026 — Superficial-loss guardrail skipped RRIF and taxable-label aliases
+
+- Symptom: a Non-Registered sale at a loss followed by an identical-property
+  purchase inside an **RRIF** produced no violation, even though a registered
+  purchase denies the loss exactly like an RRSP purchase. A loss sale labelled
+  `Taxable` or `Unregistered` was skipped the same way.
+- Root cause: `TransactionRecord.is_tax_sheltered` / `is_non_reg` carried their
+  own hand-written label sets. They had drifted from `AccountType` (RRIF, a
+  first-class enum member since the income-tax work, was missing) and from the
+  taxable aliases other modules accept (`_normalize_account`, `xray`,
+  `cash_flow_rebalance._is_taxable`). An unclassified label is silently neither
+  taxable nor sheltered, so the guardrail stops checking that account instead
+  of failing loudly.
+- Fix: `tax_location._classify_account` is the single classifier (aliases in
+  `_ACCOUNT_LABEL_ALIASES`, non-raising, `None` for unknown); `_normalize_account`
+  wraps it and raises. `config`, `analysis.xray`, `execution.rebalance`,
+  `execution.cash_flow_rebalance`, and the guardrail all resolve through it.
+- Guard: `tests/test_tax_location.py::TestAccountLabelAgreement` asserts the
+  callers agree on every canonical label and taxable alias, and
+  `tests/test_tax_compliance.py::TestTransactionRecord::test_account_classification_covers_every_account_type`
+  asserts every `AccountType` member classifies as exactly one wrapper class, so
+  adding an enum member fails the suite until it is classified deliberately.
+  Any new module that classifies raw account labels must call
+  `_classify_account` rather than defining another alias table.
+- Regression tests: `test_superficial_loss_rrif_buy_after_loss_sale`,
+  `test_taxable_alias_sell_is_checked_for_superficial_loss`,
+  `test_every_registered_account_type_is_tax_sheltered`,
+  `test_taxable_account_labels_are_non_registered`.
+
 ### 2026 — Carried walk-forward transitions must solve self-financing post-fee turnover
 
 - Symptom: `HistoricalBacktester(..., initial_shares=...)` broke dollar
@@ -891,3 +974,25 @@ return series before interpreting estimates.
   boundary cases. Related subtraction search: `rg 'returns_a\s*-\s*returns_b|iloc\[:,\s*0\].*[-+]' src/pysharpe`.
   The rolling comparison path aligns prices upstream; its missing-price
   temporal semantics are a separate investigation.
+
+### 2026 — Superficial-loss re-routing rewrote account wrapper and trade date
+
+- `SuperficialLossGuardrail.validate_trade_slate` removed blocked purchases by
+  matching a `(ticker, date, account_type)` key, so a same-day SELL of the
+  blocked ticker was dropped from the slate along with its cash proceeds. The
+  replacement order it created then hard-coded `account_type="TFSA"` and
+  `date=date.today()`, so cash blocked for an RRSP/LIRA/FHSA/RESP purchase
+  reappeared in a TFSA row dated the wall clock — a different wrapper, a
+  different ±30-day window, and a non-deterministic plan.
+- Blocked purchases are now selected by position in the caller's slate, and the
+  replacement order inherits the blocked purchase's account wrapper and trade
+  date. Cash blocked for the same ticker is still aggregated into one order.
+- Regression tests: `TestValidateTradeSlate::test_rerouted_order_keeps_blocked_account_wrapper`,
+  `::test_rerouted_order_keeps_blocked_trade_date`,
+  `::test_blocking_drops_only_the_violating_purchase`, and
+  `::test_reroute_aggregates_blocked_cash_per_ticker` in
+  `tests/test_tax_compliance.py`.
+- Grep guard: `grep -rn 'account_type="TFSA"' src/pysharpe/` must return 0
+  matches. `date.today()` is legitimate only where a user-facing default
+  snapshot date is parsed (`execution/rebalance.py::_parse_as_of`); it must
+  never stamp a generated order inside a pure decision path.
