@@ -97,6 +97,18 @@ class AllocationConfig:
                 self, "available_contribution_room", dict(self.account_room)
             )
 
+        if self.available_contribution_room:
+            normalized_room = {}
+            for k, v in self.available_contribution_room.items():
+                if isinstance(k, str):
+                    try:
+                        k = AccountType(k.upper().strip())
+                    except ValueError:
+                        pass
+                if isinstance(k, AccountType):
+                    normalized_room[k] = v
+            object.__setattr__(self, "available_contribution_room", normalized_room)
+
 
 # ---------------------------------------------------------------------------
 # Scoring utilities (unchanged)
