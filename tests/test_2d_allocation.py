@@ -765,6 +765,11 @@ class TestResolveAccount:
         row = pd.Series({"target_account": np.nan})
         assert _resolve_account(row) is None
 
+    def test_enum_member_is_resolved(self) -> None:
+        # ``str(AccountType.TFSA)`` is "AccountType.TFSA", not a label.
+        row = pd.Series({"target_account": AccountType.TFSA})
+        assert _resolve_account(row) == AccountType.TFSA
+
     def test_none_returns_none(self) -> None:
         row = pd.Series({"target_account": None})
         assert _resolve_account(row) is None

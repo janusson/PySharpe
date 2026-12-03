@@ -12,6 +12,17 @@
   row). Rows below `min_allocation_dollars` are still dropped and their cash
   redistributed.
 
+- **Room and account validation in the allocator.** Contribution room is
+  normalised through the shared account classifier: unknown labels, negative or
+  non-finite amounts, and labels that collide after normalisation raise
+  `DataValidationError` instead of being silently dropped (a dropped label meant
+  unlimited room). An unrecognised row `target_account` now raises instead of
+  being routed as `NON_REG`. Sub-minimum orders keep the whole amount out of a
+  capped wrapper rather than creating a sub-minimum fragment, tied scores are
+  ordered by content so results do not depend on row order, and
+  `allocate_contribution(...).attrs["unallocated_cash"]` reports cash left
+  undeployed (a contribution below `min_allocation_dollars`).
+
 - **Portfolio X-ray.** `portfolio_xray` reports what a holdings snapshot implies
   rather than what happened: identical exposure across accounts (using the same
   map that drives superficial-loss compliance), concentration and effective
