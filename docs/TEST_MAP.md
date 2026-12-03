@@ -30,7 +30,7 @@ your change instead of the full suite every time.
 - `pysharpe.execution.rebalance`
 
 ## `test_execution_rebalance.py`
-- `pysharpe.execution.rebalance` (artefact loaders, holdings parsing, account tax adjustment, single/multi-account plan building, rendering, `main()` exit codes)
+- `pysharpe.execution.rebalance` (artefact loaders, holdings parsing, account tax adjustment, single/multi-account plan building, configured account-room propagation, `unallocated_cash` reporting, rendering, `main()` exit codes)
 - `pysharpe.execution.allocator` (via end-to-end contribution allocation)
 
 ## `test_rebalance_demo_example.py`
@@ -101,6 +101,8 @@ your change instead of the full suite every time.
 - `pysharpe.cli`
 - `pysharpe.workflows`
 - `pysharpe.optimization.models`
+- Configured `account_room` and `unallocated_cash` rendering for `allocate` and
+  `rebalance`
 
 ## `test_package_api.py`
 - `pysharpe.__init__`

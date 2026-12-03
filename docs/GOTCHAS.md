@@ -1,5 +1,27 @@
 # Gotchas
 
+### 2026 — Contribution room is enforced in two places, on purpose
+
+- `allocate_contribution` caps room per *row* (`target_account`) and spills the
+  overflow to a synthetic `NON_REG` row. `build_rebalance_plan` allocates one
+  account at a time and has no valid destination for overflow, so it caps that
+  account's deployable cash at the room remaining for its tax classification
+  and reports the residual. Accounts sharing one classification (two `TFSA`
+  accounts) draw from a single budget in sorted account order.
+- `account_room` must be read through `normalize_contribution_room` in both
+  `rebalance._load_allocation_inputs` and the CLI `allocate` handler. Do not use
+  `build_settings(...).account_room` for the cap: it warns and skips invalid
+  entries, which would turn a typo into unlimited room. Parsing separately in
+  either path lets the two workflows drift.
+- Any terminal output for allocations must print the unallocated amount. A
+  sink that shows buys without it conceals cash that was not deployed.
+- Regression tests: `tests/test_cli.py`
+  (`test_allocate_subcommand_honours_config_account_room`,
+  `test_rebalance_subcommand_honours_config_account_room`) and
+  `tests/test_execution_rebalance.py`
+  (`test_build_rebalance_plan_caps_registered_accounts_at_config_room`,
+  `test_configured_room_propagation_randomised`).
+
 ### 2026 — Minimum-allocation renormalisation refunded capped contribution room
 
 - Symptom: `allocate_contribution` recommended more than a registered

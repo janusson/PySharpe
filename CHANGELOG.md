@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **Configured contribution room reaches every workflow.** `account_room` in
+  `portfolio_config.json` (for example `{"TFSA": 7000}`) is read by both
+  `pysharpe allocate` and `pysharpe rebalance` through the allocator's strict
+  room normaliser, so a mistyped label or amount fails instead of silently
+  becoming unlimited room. `allocate` caps the registered-account rows and
+  spills the excess to `NON_REG`; `rebalance` caps each account's deployable
+  cash at the room remaining for its tax classification (accounts sharing a
+  classification share one budget) and reports the residual instead of
+  inventing a `NON_REG` destination inside the plan. Cash the plan cannot
+  deploy is reported: the CLI prints `Allocated: $X; unallocated: $Y`,
+  `rebalance` prints `Unallocated (room or minimum order)` per account and as a
+  total, and `RebalancePlan.unallocated_cash` / `account_unallocated_cash`
+  expose it to library callers.
+  `allocate_contribution(...).attrs["unallocated_cash"]` survives the
+  FX/rounding pass and the multi-account concat.
+
 - **Contribution room stays a hard cap.** `allocate_contribution` no longer
   re-normalises the capped allocation from the uncapped need vector. The
   minimum-allocation policy is now applied to each row's raw need *before* the
