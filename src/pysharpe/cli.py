@@ -18,6 +18,7 @@ from pysharpe.exceptions import PySharpeError
 from pysharpe.execution.allocator import (
     AllocationConfig,
     allocate_contribution,
+    normalize_contribution_room,
     score_opportunities,
 )
 from pysharpe.execution.rebalance import add_rebalance_arguments, run_rebalance_cli
@@ -255,38 +256,46 @@ def _handle_allocate(args: argparse.Namespace) -> int:
     config = None
     if args.config:
         config_path = Path(args.config).expanduser()
-        if config_path.exists():
-            try:
-                with config_path.open("r", encoding="utf-8") as f:
-                    config_data = json.load(f)
+        if not config_path.exists():
+            print(f"Error: allocation config file not found: {config_path}")
+            return 1
+        try:
+            with config_path.open("r", encoding="utf-8") as f:
+                config_data = json.load(f)
 
-                alloc_cfg_kwargs: dict = {
-                    "weight_underweight": 0.0,
-                    "weight_valuation": 0.0,
-                }
-                if "allocation_weights" in config_data:
-                    weights = config_data["allocation_weights"]
-                    alloc_cfg_kwargs.update(
-                        {
-                            k: v
-                            for k, v in weights.items()
-                            if hasattr(AllocationConfig, k)
-                        }
-                    )
+            alloc_cfg_kwargs: dict = {
+                "weight_underweight": 0.0,
+                "weight_valuation": 0.0,
+            }
+            if "allocation_weights" in config_data:
+                weights = config_data["allocation_weights"]
+                alloc_cfg_kwargs.update(
+                    {k: v for k, v in weights.items() if hasattr(AllocationConfig, k)}
+                )
 
-                config = AllocationConfig(**alloc_cfg_kwargs)
+            # Configured contribution room caps the registered-account rows of
+            # the recommendation; an explicit allocation_weights override wins.
+            # Validated strictly so a typo cannot mean unlimited room.
+            if "available_contribution_room" not in alloc_cfg_kwargs:
+                room = normalize_contribution_room(config_data.get("account_room"))
+                if room:
+                    alloc_cfg_kwargs["available_contribution_room"] = room
 
-                # Overlay fundamental data if present in config
-                if "fundamentals" in config_data:
-                    funds_df = pd.DataFrame.from_dict(
-                        config_data["fundamentals"], orient="index"
-                    )
-                    funds_df.index.name = "ticker"
-                    df = df.merge(funds_df, on="ticker", how="left")
+            config = AllocationConfig(**alloc_cfg_kwargs)
 
-            except Exception as exc:
-                print(f"Warning: Failed to load config {config_path}: {exc}")
-                print("Proceeding without allocation config.")
+            # Overlay fundamental data if present in config
+            if "fundamentals" in config_data:
+                funds_df = pd.DataFrame.from_dict(
+                    config_data["fundamentals"], orient="index"
+                )
+                funds_df.index.name = "ticker"
+                df = df.merge(funds_df, on="ticker", how="left")
+
+        except Exception as exc:
+            # The user asked for this config; silently continuing would bypass
+            # its allocation weights and contribution-room caps.
+            print(f"Error: Failed to load config {config_path}: {exc}")
+            return 1
 
     # Ensure required valuation columns exist even if empty
     for col in ["pe_ratio", "pb_ratio", "div_yield", "momentum_6m"]:
@@ -309,10 +318,24 @@ def _handle_allocate(args: argparse.Namespace) -> int:
         "recommended_allocation",
         "recommended_weight_increase",
     ]
+    if "target_account" in result.columns:
+        # Account routing (including room spillover) is part of the answer, so
+        # the table must not hide it.
+        cols.insert(1, "target_account")
 
     pd.options.display.float_format = "{:,.4f}".format
     print(f"\nAllocation recommendation for ${args.amount:,.2f}:\n")
     print(result[cols].to_string(index=False))
+
+    allocated = float(result["recommended_allocation"].sum())
+    unallocated = float(result.attrs.get("unallocated_cash", 0.0))
+    if unallocated > 0:
+        minimum = config.min_allocation_dollars if config else 25.0
+        print(
+            f"\nAllocated: ${allocated:,.2f}; unallocated: ${unallocated:,.2f} "
+            f"(no order met the ${minimum:,.2f} minimum allocation, or the "
+            "account's configured contribution room capped it)."
+        )
 
     return 0
 
@@ -441,14 +464,20 @@ def _build_parser() -> argparse.ArgumentParser:
         "--amount",
         type=float,
         required=True,
-        help="Dollar amount to contribute to the portfolio.",
+        help=(
+            "Dollar amount to contribute to the portfolio. Cash below the "
+            "configured minimum allocation (default $25) stays unallocated "
+            "and is reported."
+        ),
     )
     allocate.add_argument(
         "--config",
         type=Path,
         help=(
-            "Optional path to a JSON configuration file "
-            "defining fundamental valuation mappings."
+            "Optional path to a JSON configuration file defining "
+            "allocation_weights (including min_allocation_dollars), "
+            "account_room caps per registered account type, and fundamental "
+            "valuation mappings."
         ),
     )
 
