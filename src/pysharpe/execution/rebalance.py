@@ -25,14 +25,17 @@ from pysharpe.exceptions import (
     PySharpeError,
 )
 from pysharpe.optimization.tax_location import (
+    AccountType,
     AssetLocationEngine,
     AssetTaxCharacteristics,
     TaxProfile,
+    normalize_account,
 )
 
 from .allocator import (
     AllocationConfig,
     allocate_contribution,
+    normalize_contribution_room,
     score_opportunities,
 )
 
@@ -82,6 +85,13 @@ class RebalancePlan:
         allocation DataFrame. ``None`` for single-account plans.
     account_cash : dict[str, float] or None
         Per-account cash deployment amounts. ``None`` for single-account plans.
+    unallocated_cash : float
+        Total cash that stayed undeployed because the account's remaining
+        contribution room or ``min_allocation_dollars`` prevented an order.
+        Distinct from ``leftover_cash``, which is whole-share rounding residue.
+    account_unallocated_cash : dict[str, float] or None
+        Per-account split of ``unallocated_cash``. ``None`` for single-account
+        plans.
     """
 
     portfolio_name: str
@@ -92,6 +102,8 @@ class RebalancePlan:
     allocations: pd.DataFrame
     account_allocations: dict[str, pd.DataFrame] | None = None
     account_cash: dict[str, float] | None = None
+    unallocated_cash: float = 0.0
+    account_unallocated_cash: dict[str, float] | None = None
 
     @property
     def buy_orders(self) -> pd.DataFrame:
@@ -1005,14 +1017,19 @@ def _load_allocation_inputs(
     Parameters
     ----------
     config_path : pathlib.Path or None
-        Optional JSON path containing ``allocation_weights`` and
-        ``fundamentals`` sections.
+        Optional JSON path containing ``allocation_weights``, ``account_room``,
+        and ``fundamentals`` sections.
 
     Returns
     -------
     tuple[AllocationConfig, pandas.DataFrame or None]
         Parsed allocator configuration and an optional fundamentals table keyed
-        by ticker.
+        by ticker. ``account_room`` becomes the allocator's
+        ``available_contribution_room``; it is validated with the allocator's
+        strict normaliser (not ``build_settings``, which warns and skips
+        invalid entries and so could turn a typo into unlimited room). An
+        explicit ``allocation_weights.available_contribution_room`` takes
+        precedence.
 
     Raises
     ------
@@ -1046,6 +1063,10 @@ def _load_allocation_inputs(
     weights = config_data.get("allocation_weights", {})
     kwargs: dict = {"weight_underweight": 0.0, "weight_valuation": 0.0}
     kwargs.update({key: value for key, value in weights.items() if key in fields})
+    if "available_contribution_room" not in kwargs and "account_room" not in kwargs:
+        room = normalize_contribution_room(config_data.get("account_room"))
+        if room:
+            kwargs["available_contribution_room"] = room
     config = AllocationConfig(**kwargs)
 
     fundamentals = config_data.get("fundamentals")
@@ -1216,6 +1237,59 @@ def _zero_allocation_frame(scored: pd.DataFrame) -> pd.DataFrame:
     return allocations
 
 
+def _room_capped_cash(
+    cash: float,
+    account_label: str | None,
+    room_remaining: dict[AccountType, float],
+) -> float:
+    """Return how much of *cash* the account's remaining contribution room allows.
+
+    ``room_remaining`` is mutated, so several accounts that share one tax
+    classification (for example two ``TFSA`` accounts) draw from the same room.
+    An unconfigured account and ``NON_REG`` are unlimited; an unknown label
+    raises rather than silently bypassing the cap.
+    """
+    if account_label is None:
+        return cash
+    account = normalize_account(account_label)
+    if account is AccountType.NON_REG:
+        return cash
+    remaining = room_remaining.get(account)
+    if remaining is None:
+        return cash
+    deploy = min(cash, remaining)
+    room_remaining[account] = remaining - deploy
+    return deploy
+
+
+def _allocate_room_limited(
+    scored: pd.DataFrame,
+    cash: float,
+    allocation_config: AllocationConfig,
+    account_label: str | None,
+    room_remaining: dict[AccountType, float],
+) -> tuple[pd.DataFrame, float]:
+    """Allocate one account's cash and report the part the plan cannot deploy.
+
+    A per-account rebalance has no destination for overflow, so room-limited
+    cash stays unallocated instead of spilling to ``NON_REG`` as the
+    allocator's row-level routing would. ``min_allocation_dollars`` rejections
+    reported by :func:`allocate_contribution` are added to the same figure and
+    the total is kept on ``allocations.attrs["unallocated_cash"]``.
+    """
+    deploy = _room_capped_cash(cash, account_label, room_remaining)
+    if deploy <= 0:
+        allocations = _zero_allocation_frame(scored)
+        unallocated = cash
+    else:
+        allocations = allocate_contribution(scored, deploy, allocation_config)
+        unallocated = (
+            cash - deploy + float(allocations.attrs.get("unallocated_cash", 0.0))
+        )
+    allocations.attrs["unallocated_cash"] = unallocated
+    return allocations, unallocated
+
+
 def _resolve_account_types(
     accounts: list[str],
     account_types: Mapping[str, str] | None,
@@ -1323,8 +1397,10 @@ def build_rebalance_plan(
         ``<portfolio>_collated.csv``. Defaults to the configured export
         directory.
     config_path : pathlib.Path or None, optional
-        Optional JSON config containing ``allocation_weights`` and
-        ``fundamentals``.
+        Optional JSON config containing ``allocation_weights``,
+        ``account_room``, and ``fundamentals``. ``account_room`` caps how much
+        new cash each registered account (by tax classification) can receive;
+        the residual stays unallocated and is reported on the plan.
     execution_config : ExecutionConfig or None, optional
         Execution settings controlling FX-fee application and fractional-share
         rounding.
@@ -1447,10 +1523,18 @@ def build_rebalance_plan(
             ).fillna(0.0)
 
         scored = score_opportunities(merged, config=allocation_config)
-        allocations = allocate_contribution(
+
+        # The plan targets the account described by the execution config, so a
+        # configured contribution room limits how much of the new cash can be
+        # contributed there.
+        account_label = execution_config.account_type if execution_config else None
+        room_remaining = dict(allocation_config.available_contribution_room)
+        allocations, unallocated = _allocate_room_limited(
             scored,
-            contribution_dollars=new_cash_val,
-            config=allocation_config,
+            new_cash_val,
+            allocation_config,
+            account_label,
+            room_remaining,
         )
 
         # --- FX fee application & whole-share rounding ---
@@ -1475,6 +1559,7 @@ def build_rebalance_plan(
             prices_path=prices_path,
             scored_state=scored,
             allocations=allocations,
+            unallocated_cash=unallocated,
         )
 
     # === Multi-account path ===
@@ -1540,6 +1625,8 @@ def build_rebalance_plan(
 
     all_scored: list[pd.DataFrame] = []
     account_allocations: dict[str, pd.DataFrame] = {}
+    account_unallocated: dict[str, float] = {}
+    room_remaining = dict(allocation_config.available_contribution_room)
 
     for account in accounts:
         tax_account = resolved_types[account]
@@ -1605,14 +1692,14 @@ def build_rebalance_plan(
                         tax_account,
                     )
 
-        if account_cash[account] > 0:
-            allocations = allocate_contribution(
-                scored,
-                contribution_dollars=account_cash[account],
-                config=allocation_config,
-            )
-        else:
-            allocations = _zero_allocation_frame(scored)
+        allocations, unallocated = _allocate_room_limited(
+            scored,
+            account_cash[account],
+            allocation_config,
+            tax_account,
+            room_remaining,
+        )
+        account_unallocated[account] = unallocated
 
         # --- FX fee application & whole-share rounding ---
         _apply_fx_and_share_rounding(
@@ -1637,6 +1724,8 @@ def build_rebalance_plan(
     # Build combined view for backward compatibility
     combined_allocations = pd.concat(account_allocations.values(), ignore_index=True)
     combined_scored = pd.concat(all_scored, ignore_index=True)
+    total_unallocated = float(sum(account_unallocated.values()))
+    combined_allocations.attrs["unallocated_cash"] = total_unallocated
 
     return RebalancePlan(
         portfolio_name=portfolio_name,
@@ -1647,6 +1736,8 @@ def build_rebalance_plan(
         allocations=combined_allocations,
         account_allocations=account_allocations,
         account_cash=account_cash,
+        unallocated_cash=total_unallocated,
+        account_unallocated_cash=account_unallocated,
     )
 
 
@@ -1718,6 +1809,13 @@ def format_rebalance_plan(
             lines.append("")
             lines.append(f"\u2500\u2500 {account} (${acct_cash:,.2f}) \u2500\u2500")
 
+            unallocated = (plan.account_unallocated_cash or {}).get(account, 0.0)
+            if unallocated > 0:
+                lines.append(
+                    "  Unallocated (room or minimum order): "
+                    f"{_format_money(unallocated)}"
+                )
+
             if acct_alloc.empty:
                 lines.append("  No buys recommended for this account.")
                 continue
@@ -1744,10 +1842,21 @@ def format_rebalance_plan(
                 }
             )
             lines.append(display.to_string(index=False))
+
+        if plan.unallocated_cash > 0:
+            lines.append("")
+            lines.append(f"Total unallocated: {_format_money(plan.unallocated_cash)}")
     else:
         rows = plan.allocations.copy()
         if not include_zero_buys:
             rows = rows.loc[rows["recommended_allocation"] > 0].copy()
+
+        if plan.unallocated_cash > 0:
+            lines.append("")
+            lines.append(
+                "Unallocated (room or minimum order): "
+                f"{_format_money(plan.unallocated_cash)}"
+            )
 
         if rows.empty:
             lines.extend(["", "No buys recommended."])

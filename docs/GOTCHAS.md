@@ -1,5 +1,59 @@
 # Gotchas
 
+### 2026 — Contribution room is enforced in two places, on purpose
+
+- `allocate_contribution` caps room per *row* (`target_account`) and spills the
+  overflow to a synthetic `NON_REG` row. `build_rebalance_plan` allocates one
+  account at a time and has no valid destination for overflow, so it caps that
+  account's deployable cash at the room remaining for its tax classification
+  and reports the residual. Accounts sharing one classification (two `TFSA`
+  accounts) draw from a single budget in sorted account order.
+- `account_room` must be read through `normalize_contribution_room` in both
+  `rebalance._load_allocation_inputs` and the CLI `allocate` handler. Do not use
+  `build_settings(...).account_room` for the cap: it warns and skips invalid
+  entries, which would turn a typo into unlimited room. Parsing separately in
+  either path lets the two workflows drift.
+- Any terminal output for allocations must print the unallocated amount. A
+  sink that shows buys without it conceals cash that was not deployed.
+- Regression tests: `tests/test_cli.py`
+  (`test_allocate_subcommand_honours_config_account_room`,
+  `test_rebalance_subcommand_honours_config_account_room`) and
+  `tests/test_execution_rebalance.py`
+  (`test_build_rebalance_plan_caps_registered_accounts_at_config_room`,
+  `test_configured_room_propagation_randomised`).
+
+### 2026 — Minimum-allocation renormalisation refunded capped contribution room
+
+- Symptom: `allocate_contribution` recommended more than a registered
+  account's declared `available_contribution_room` (a $100 TFSA room received
+  $2,012), and in another shape deployed $1,100 of a $1,000 contribution.
+- Root cause: the account-aware branch (`_allocate_with_dynamic_reroute`)
+  capped each wrapper first, then `_apply_min_allocation` re-normalised
+  **`raw_allocation`** across every row at or above `min_allocation_dollars`
+  and overwrote `recommended_allocation`.  That pass discarded the room caps
+  *and* re-funded NON_REG spillover rows that had already been counted once,
+  so the total could exceed the contribution.  Location and extent of the
+  room caps must come from one funding vector, not from a post-hoc pass.
+- Fix: `_deployable_needs()` applies the minimum-allocation policy to the raw
+  need **before** any cap (rows below the threshold are unfunded and the rest
+  re-normalised to the contribution), and both branches consume that single
+  vector; the loop reads each row's budget from it rather than from the
+  reporting column `raw_allocation`.
+- Guard: any post-processing that rescales `recommended_allocation` must
+  prove `sum(recommended) <= contribution_dollars` and
+  `sum(recommended | account) <= room[account]`.  Never re-derive a capped
+  allocation from the uncapped need vector.
+- Regression tests: `tests/test_2d_allocation.py`
+  (`TestAllocatorRoomCompliance::test_recommended_allocation_never_exceeds_account_room`,
+  `::test_minimum_allocation_never_overspends_contribution`), plus the
+  positional row-detection repair in `TestAllocatorOverflow` (see below).
+- Related local artefact: `allocate_contribution` sorts its output, so an
+  appended spillover row cannot be identified by `index >= len(original)`.
+  `_overflow_rows()` in the test module detects them by the duplicated
+  `(ticker, target_account)` pair instead; the positional check silently
+  inspected the wrong rows (and made one test vacuous) once the sort order was
+  corrected.
+
 ### 2026 — Carried walk-forward transitions must solve self-financing post-fee turnover
 
 - Symptom: `HistoricalBacktester(..., initial_shares=...)` broke dollar

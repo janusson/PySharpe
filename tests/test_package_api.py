@@ -70,3 +70,12 @@ def test_unknown_attribute_raises_helpful_error():
     with pytest.raises(AttributeError) as exc:
         _ = pysharpe.does_not_exist  # noqa: F841
     assert "Available exports" in str(exc.value)
+
+
+def test_normalize_contribution_room_is_lazily_exported():
+    from pysharpe.config import AccountType
+
+    assert "normalize_contribution_room" in pysharpe.__all__
+    assert pysharpe.normalize_contribution_room({"tfsa": 500}) == {
+        AccountType.TFSA: 500.0
+    }

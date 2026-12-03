@@ -48,6 +48,7 @@ from pysharpe.execution.ledger import (
 )
 from pysharpe.execution.rebalance import (
     RebalancePlan,
+    _apply_fx_and_share_rounding,
     _coerce_non_negative,
     _determine_account_tax_adjustment,
     _format_money,
@@ -1648,3 +1649,249 @@ def test_rebalance_main_rejects_bad_fx_flag(tmp_path, capsys):
     assert exit_code == 1
     assert captured.out.startswith("Error:")
     assert "CURRENCY=RATE" in captured.out
+
+
+# ---------------------------------------------------------------------------
+# Configured contribution room: config -> AllocationConfig -> plan
+# ---------------------------------------------------------------------------
+
+
+def _room_config(tmp_path: Path, room: dict[str, float], name: str = "config.json"):
+    path = tmp_path / name
+    path.write_text(json.dumps({"account_room": room}), encoding="utf-8")
+    return path
+
+
+def test_load_allocation_inputs_reads_account_room(tmp_path):
+    config_path = tmp_path / "config.json"
+    config_path.write_text(
+        json.dumps(
+            {
+                "account_room": {"tfsa": 500.0, "Non-Reg": 0.0},
+                "allocation_weights": {"min_allocation_dollars": 50.0},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    config, fundamentals = _load_allocation_inputs(config_path)
+
+    assert fundamentals is None
+    assert config.available_contribution_room == {
+        AccountType.TFSA: 500.0,
+        AccountType.NON_REG: 0.0,
+    }
+    assert config.account_room == config.available_contribution_room
+    assert config.min_allocation_dollars == 50.0
+
+
+def test_build_rebalance_plan_caps_registered_accounts_at_config_room(tmp_path):
+    _write_artifacts(
+        tmp_path,
+        weights={"VFV.TO": 1.0},
+        prices={"VFV.TO": [100.0]},
+    )
+    holdings = _write_holdings(
+        tmp_path / "holdings.csv",
+        [
+            {"ticker": "VFV.TO", "account": "TFSA", "current_value": 3000.0},
+            {"ticker": "VFV.TO", "account": "RRSP", "current_value": 1000.0},
+        ],
+    )
+
+    plan = build_rebalance_plan(
+        "demo",
+        new_cash=1000.0,
+        holdings_csv=holdings,
+        export_dir=tmp_path,
+        config_path=_room_config(tmp_path, {"TFSA": 200.0}),
+        execution_config=ExecutionConfig(allow_fractional=True),
+    )
+
+    # $1,000 splits 75/25 by value; the $750 TFSA share stops at $200 room.
+    assert plan.account_cash == {"RRSP": 250.0, "TFSA": 750.0}
+    assert plan.account_allocations["TFSA"]["recommended_allocation"].sum() == (
+        pytest.approx(200.0)
+    )
+    assert plan.account_allocations["RRSP"]["recommended_allocation"].sum() == (
+        pytest.approx(250.0)
+    )
+    assert plan.account_unallocated_cash == {"RRSP": 0.0, "TFSA": 550.0}
+    assert plan.unallocated_cash == pytest.approx(550.0)
+    # Propagated through the per-account frames and the combined concat.
+    assert plan.allocations.attrs["unallocated_cash"] == pytest.approx(550.0)
+    assert float(plan.allocations["recommended_allocation"].sum()) + (
+        plan.unallocated_cash
+    ) == pytest.approx(plan.new_cash)
+
+
+def test_build_rebalance_plan_shares_room_between_accounts_of_one_type(tmp_path):
+    _write_artifacts(
+        tmp_path,
+        weights={"VFV.TO": 1.0},
+        prices={"VFV.TO": [100.0]},
+    )
+    holdings = _write_holdings(
+        tmp_path / "holdings.csv",
+        [
+            {"ticker": "VFV.TO", "account": "TFSA-1", "current_value": 3000.0},
+            {"ticker": "VFV.TO", "account": "TFSA-2", "current_value": 1000.0},
+        ],
+    )
+
+    plan = build_rebalance_plan(
+        "demo",
+        new_cash=1000.0,
+        holdings_csv=holdings,
+        export_dir=tmp_path,
+        account_types={"TFSA-1": "TFSA", "TFSA-2": "TFSA"},
+        config_path=_room_config(tmp_path, {"TFSA": 300.0}),
+        execution_config=ExecutionConfig(allow_fractional=True),
+    )
+
+    # The $300 room is consumed by the first (sorted) account; the second
+    # receives nothing even though its own cash is positive.
+    assert plan.account_unallocated_cash == {"TFSA-1": 450.0, "TFSA-2": 250.0}
+    assert plan.unallocated_cash == pytest.approx(700.0)
+    assert float(plan.allocations["recommended_allocation"].sum()) == (
+        pytest.approx(300.0)
+    )
+
+
+def test_build_rebalance_plan_single_account_respects_execution_config_room(
+    tmp_path,
+):
+    _write_artifacts(
+        tmp_path,
+        weights={"VFV.TO": 1.0},
+        prices={"VFV.TO": [100.0]},
+    )
+    holdings = _write_holdings(
+        tmp_path / "holdings.csv",
+        [{"ticker": "VFV.TO", "current_value": 1000.0}],
+    )
+
+    plan = build_rebalance_plan(
+        "demo",
+        new_cash=1000.0,
+        holdings_csv=holdings,
+        export_dir=tmp_path,
+        config_path=_room_config(tmp_path, {"TFSA": 300.0}),
+        execution_config=ExecutionConfig(account_type="TFSA", allow_fractional=True),
+    )
+
+    assert not plan.is_multi_account
+    assert plan.account_unallocated_cash is None
+    assert plan.unallocated_cash == pytest.approx(700.0)
+    assert float(plan.allocations["recommended_allocation"].sum()) == (
+        pytest.approx(300.0)
+    )
+    assert plan.allocations.attrs["unallocated_cash"] == pytest.approx(700.0)
+    assert float(plan.allocations["recommended_allocation"].sum()) + (
+        plan.unallocated_cash
+    ) == pytest.approx(plan.new_cash)
+
+
+def test_apply_fx_and_share_rounding_preserves_unallocated_cash():
+    allocations = pd.DataFrame(
+        {
+            "ticker": ["VFV.TO"],
+            "recommended_allocation": [100.0],
+            "latest_price": [50.0],
+            "current_value": [0.0],
+        }
+    )
+    allocations.attrs["unallocated_cash"] = 25.0
+
+    _apply_fx_and_share_rounding(
+        allocations,
+        execution_config=ExecutionConfig(allow_fractional=False),
+        proxy_map=None,
+    )
+
+    assert allocations.attrs["unallocated_cash"] == pytest.approx(25.0)
+    assert allocations["recommended_allocation"].tolist() == [100.0]
+
+
+def test_configured_room_propagation_randomised(tmp_path):
+    """Seeded harness: config -> plan conserves cash and respects room."""
+
+    rng = np.random.default_rng(20261203)
+    room_options = [0.0, 50.0, 200.0, 1000.0, 5000.0]
+    cash_options = [10.0, 100.0, 1000.0, 5000.0]
+
+    for iteration in range(20):
+        _write_artifacts(
+            tmp_path,
+            weights={"VFV.TO": 1.0},
+            prices={"VFV.TO": [float(rng.uniform(10.0, 200.0))]},
+        )
+        if iteration % 2 == 0:
+            accounts = {"TFSA": "TFSA", "RRSP": "RRSP"}
+        else:
+            accounts = {"TFSA-1": "TFSA", "TFSA-2": "TFSA"}
+        holdings = _write_holdings(
+            tmp_path / "holdings.csv",
+            [
+                {
+                    "ticker": "VFV.TO",
+                    "account": label,
+                    "current_value": float(rng.uniform(0.0, 5000.0)),
+                }
+                for label in accounts
+            ],
+        )
+        room = {
+            tax_type: float(rng.choice(room_options))
+            for tax_type in sorted(set(accounts.values()))
+        }
+        new_cash = float(rng.choice(cash_options))
+
+        plan = build_rebalance_plan(
+            "demo",
+            new_cash=new_cash,
+            holdings_csv=holdings,
+            export_dir=tmp_path,
+            account_types=accounts,
+            config_path=_room_config(tmp_path, room),
+            execution_config=ExecutionConfig(allow_fractional=True),
+        )
+
+        allocated = float(plan.allocations["recommended_allocation"].sum())
+        assert allocated + plan.unallocated_cash == pytest.approx(plan.new_cash)
+        assert plan.allocations.attrs["unallocated_cash"] == pytest.approx(
+            plan.unallocated_cash
+        )
+        assert (plan.allocations["recommended_allocation"] >= 0).all()
+
+        for account, tax_type in accounts.items():
+            acct_alloc = float(
+                plan.account_allocations[account]["recommended_allocation"].sum()
+            )
+            assert acct_alloc + plan.account_unallocated_cash[account] == (
+                pytest.approx(plan.account_cash[account])
+            )
+            assert acct_alloc <= room[tax_type] + 1e-9
+
+        funded = plan.allocations.loc[
+            plan.allocations["recommended_allocation"] > 0,
+            "recommended_allocation",
+        ]
+        assert (funded >= 25.0 - 1e-9).all()
+
+
+def test_load_allocation_inputs_rejects_invalid_account_room(tmp_path):
+    """`build_settings` warns and skips; the allocator contract must raise."""
+
+    for index, room in enumerate(
+        [
+            {"TFS4": 100.0},  # unknown label
+            {"TFSA": "lots"},  # non-numeric
+            {"TFSA": -1.0},  # negative
+            {"TFSA": 100.0, "tfsa": 900.0},  # duplicate after normalisation
+        ]
+    ):
+        config_path = tmp_path / f"config-{index}.json"
+        config_path.write_text(json.dumps({"account_room": room}), encoding="utf-8")
+        with pytest.raises(DataValidationError):
+            _load_allocation_inputs(config_path)

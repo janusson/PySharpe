@@ -390,9 +390,20 @@ PySharpe does **not** auto-load a config from the working directory. Copy
 `--config portfolio_config.json` to `optimise`, `rebalance`, or `allocate`.
 `optimise` reads `mer_mapping`, `geo_mapping`, and `constraints`; `optimise`
 and `rebalance` also read `account_type`, `allow_fractional`, and `fx_fee_bps`
-for execution settings. `allocate` reads `allocation_weights` and
-`fundamentals`. Library callers can use `load_execution_config(path)`
+for execution settings. `rebalance` and `allocate` read `allocation_weights`,
+`fundamentals`, and `account_room`; `account_room` caps how much new cash each
+registered account type (`TFSA`, `FHSA`, `RRSP`, `LIRA`, `RRIF`) can receive,
+for example `"account_room": {"TFSA": 7000, "RRSP": 30000}`. `NON_REG` is
+uncapped. Library callers can use `load_execution_config(path)`
 or `build_settings(portfolio_config_path=path)` for explicit settings.
+
+Cash the plan cannot deploy is reported, never dropped. An order below
+`allocation_weights.min_allocation_dollars` (default $25) is not placed, so a
+contribution smaller than that minimum stays unallocated; `pysharpe allocate`
+prints `Allocated: $X; unallocated: $Y`, and `pysharpe rebalance` prints an
+`Unallocated (room or minimum order)` line per affected account. With whole-
+share rounding, the separate `Unallocated (fractional leftover)` line reports
+pennies that no whole share could absorb.
 MER values and the portfolio cap are decimal fractions (0.005 means 0.5%).
 Supply mappings for **every** ticker in the target portfolio when enabling
 MER and geographic constraints. Example:
