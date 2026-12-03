@@ -21,7 +21,7 @@ from pysharpe.exceptions import DataValidationError
 from pysharpe.optimization.tax_location import (
     AssetLocationEngine,
     AssetTaxCharacteristics,
-    _normalize_account,
+    normalize_account,
 )
 
 if TYPE_CHECKING:
@@ -99,8 +99,8 @@ class AllocationConfig:
         # classifier.  Unknown labels, negative or non-finite amounts, and
         # labels that collide after normalisation are rejected rather than
         # silently dropped (a dropped label would mean unlimited room).
-        primary = _normalize_room(self.available_contribution_room)
-        legacy = _normalize_room(self.account_room)
+        primary = normalize_contribution_room(self.available_contribution_room)
+        legacy = normalize_contribution_room(self.account_room)
         if primary and legacy and primary != legacy:
             raise DataValidationError(
                 "available_contribution_room and account_room disagree; "
@@ -110,11 +110,19 @@ class AllocationConfig:
         object.__setattr__(self, "account_room", legacy or primary)
 
 
-def _normalize_room(raw: Mapping[Any, Any] | None) -> dict[AccountType, float]:
-    """Resolve a contribution-room mapping to ``{AccountType: dollars}``."""
+def normalize_contribution_room(
+    raw: Mapping[Any, Any] | None,
+) -> dict[AccountType, float]:
+    """Resolve a contribution-room mapping to ``{AccountType: dollars}``.
+
+    Shared by :class:`AllocationConfig` and the ``portfolio_config.json``
+    loaders so a configuration typo cannot become unlimited room: unknown
+    labels, non-numeric or negative/non-finite amounts, and labels that collide
+    after normalisation raise :class:`DataValidationError`.
+    """
     out: dict[AccountType, float] = {}
     for label, amount in (raw or {}).items():
-        acct = label if isinstance(label, AccountType) else _normalize_account(label)
+        acct = label if isinstance(label, AccountType) else normalize_account(label)
         try:
             value = float(amount)
         except (TypeError, ValueError) as exc:
@@ -438,7 +446,7 @@ def _resolve_account(row: pd.Series) -> AccountType | None:
     # is ``"AccountType.X"``, which is not a label.
     if isinstance(raw, AccountType):
         return raw
-    return _normalize_account(str(raw))
+    return normalize_account(str(raw))
 
 
 def _deployable_needs(

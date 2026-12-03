@@ -90,7 +90,7 @@ def _normalize_return_basis(
         ) from exc
 
 
-def _normalize_account(account: str) -> AccountType:
+def normalize_account(account: str) -> AccountType:
     """Normalize an account label string to an ``AccountType`` enum member.
 
     Handles common aliases such as ``"Non-Reg"``, ``"Taxable"``, ``"Margin"``.
@@ -113,6 +113,10 @@ def _normalize_account(account: str) -> AccountType:
         raise DataValidationError(
             f"Unknown account classification {account!r}"
         ) from None
+
+
+# Backwards-compatible private alias; use :func:`normalize_account` in new code.
+_normalize_account = normalize_account
 
 
 # ---------------------------------------------------------------------------
@@ -317,7 +321,7 @@ class AssetLocationEngine:
         float
             Annual FWT drag as a decimal (e.g. ``0.00195`` for 0.195 %).
         """
-        acct = _normalize_account(account)
+        acct = normalize_account(account)
         if not asset.has_us_equity_exposure:
             return 0.0
 
@@ -361,7 +365,7 @@ class AssetLocationEngine:
         float
             Annual income-tax drag as a decimal fraction of position NAV.
         """
-        acct = _normalize_account(account)
+        acct = normalize_account(account)
         if acct != AccountType.NON_REG:
             return 0.0
 

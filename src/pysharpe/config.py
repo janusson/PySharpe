@@ -12,7 +12,7 @@ from pathlib import Path
 from pysharpe.optimization.tax_location import (
     AccountType,
     TaxProfile,
-    _normalize_account,
+    normalize_account,
 )
 
 _DEFAULT_DATA_DIR = Path("data")
@@ -417,7 +417,7 @@ def build_settings(
             if isinstance(raw_capacities, dict):
                 for key, value in raw_capacities.items():
                     try:
-                        acct = _normalize_account(str(key))
+                        acct = normalize_account(str(key))
                         account_capacities[acct] = float(value)
                     except (ValueError, TypeError) as exc:
                         logger.warning(
@@ -438,7 +438,7 @@ def build_settings(
             if raw_room and isinstance(raw_room, dict):
                 for key, value in raw_room.items():
                     try:
-                        acct = _normalize_account(str(key))
+                        acct = normalize_account(str(key))
                         account_room[acct] = float(value)
                     except (ValueError, TypeError) as exc:
                         logger.warning(
@@ -468,7 +468,7 @@ def build_settings(
             if raw_capacities and isinstance(raw_capacities, dict):
                 for key, value in raw_capacities.items():
                     try:
-                        acct = _normalize_account(str(key))
+                        acct = normalize_account(str(key))
                         account_capacities[acct] = float(value)
                     except (ValueError, TypeError) as exc:
                         logger.warning(
