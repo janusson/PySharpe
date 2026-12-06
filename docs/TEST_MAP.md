@@ -100,6 +100,10 @@ your change instead of the full suite every time.
 - `pysharpe.workflows`
 - `pysharpe.optimization.models`
 
+## `test_disclaimers.py`
+- `pysharpe.disclaimers.EDUCATIONAL_USE_DISCLAIMER`
+- README, CLI `--help` epilog, dashboard footer, and demo footer surfaces
+
 ## `test_error_ux.py`
 - `pysharpe.exceptions` (`suggest_remedy`, `format_actionable_error`)
 - `pysharpe.cli` (typed error handling without tracebacks, `--debug` flag, startup warning suppression)
@@ -110,6 +114,10 @@ your change instead of the full suite every time.
 
 ## `test_pytest_configure.py`
 - `tests/conftest.py` collection-time Pyright gate and failure warning
+
+## `test_security_hygiene.py`
+- Git ignore rules for local credential files, MCP / agent configuration, Streamlit secrets, and generated Repomix output
+- Keeps safe `.env` and MCP example templates available for tracking
 
 ## `test_skill_paths.py`
 - `.agents/skills/*/SKILL.md` (every documented `tests/...` path must exist)
