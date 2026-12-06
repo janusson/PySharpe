@@ -14,6 +14,7 @@ from pysharpe import data_collector, workflows
 from pysharpe.analysis import load_category_map
 from pysharpe.config import ExecutionConfig, get_settings, load_execution_config
 from pysharpe.data import PortfolioRepository
+from pysharpe.disclaimers import EDUCATIONAL_USE_DISCLAIMER
 from pysharpe.exceptions import PySharpeError
 from pysharpe.execution.allocator import (
     AllocationConfig,
@@ -421,6 +422,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pysharpe",
         description="Portfolio analytics helpers for optimisation and simulations.",
+        epilog=EDUCATIONAL_USE_DISCLAIMER,
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 

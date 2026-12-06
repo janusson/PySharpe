@@ -3,6 +3,7 @@
 import streamlit as st
 
 from pysharpe.app.offline_example import render_offline_example
+from pysharpe.disclaimers import EDUCATIONAL_USE_DISCLAIMER
 
 
 def main() -> None:
@@ -12,6 +13,7 @@ def main() -> None:
     st.title("PySharpe")
     st.caption("A five-minute introduction · fictional data · no market-data requests")
     render_offline_example()
+    st.caption(EDUCATIONAL_USE_DISCLAIMER)
 
 
 if __name__ == "__main__":

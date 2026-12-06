@@ -55,6 +55,7 @@ from pysharpe.app.data import (
 )
 from pysharpe.app.dca import render_dca_projection as _render_dca_projection
 from pysharpe.app.rebalance_ui import render_execution_tab
+from pysharpe.disclaimers import EDUCATIONAL_USE_DISCLAIMER
 from pysharpe.exceptions import DataValidationError
 from pysharpe.optimization.tax_location import ReturnBasis
 from pysharpe.visualization import simulate_dca  # noqa: F401 - re-exported for tests
@@ -779,7 +780,16 @@ def main() -> None:
             "No valid price data available for the selected tickers or file. "
             "Please adjust your inputs."
         )
-        return
+    else:
+        _render_analysis_tabs(controls)
+
+    # Rendered on every path, including the no-data warning, so the footer
+    # cannot be skipped by an early return.
+    st.caption(EDUCATIONAL_USE_DISCLAIMER)
+
+
+def _render_analysis_tabs(controls: dict[str, object]) -> None:
+    """Render the four analysis tabs once price data is available."""
 
     # ===================================================================
     # Tab layout -- exactly four tabs
