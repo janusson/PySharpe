@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+- **Convergence of #148/#149/#150/#152.** Allocator rejects unknown account
+  labels and invalid/ambiguous contribution room, keeps minimum orders
+  authoritative after spillover, reports `unallocated_cash`, and breaks score
+  ties deterministically. The superficial-loss guardrail blocks every position
+  of a repeated record, rejects unknown account labels, and exposes
+  `last_unrouted_cash`. See `docs/GOTCHAS.md`.
+
+- **Contribution room stays a hard cap.** `allocate_contribution` no longer
+  re-normalises the capped allocation from the uncapped need vector. The
+  minimum-allocation policy is now applied to each row's raw need *before* the
+  spillover loop, so a wrapper never receives more than its
+  `available_contribution_room` (a $100 TFSA room previously received $2,012
+  in a two-asset portfolio) and the recommendations never exceed the
+  contribution itself ($1,100 of $1,000 in the presence of a below-minimum
+  row). Rows below `min_allocation_dollars` are still dropped and their cash
+  redistributed.
+- **One account-label classifier.** `tax_location._classify_account` is now the
+  single place that maps an account label (`"TFSA"`, `"Non-Reg"`, `"RRIF"`,
+  `"Unregistered"`, ...) to an `AccountType`, with `_normalize_account` keeping
+  the strict, raising contract for tax computation. `ExecutionConfig`,
+  `analysis.xray`, `rebalance`, `cash_flow_rebalance`, and the superficial-loss
+  guardrail all resolve through it, replacing four hand-written alias tables
+  that had drifted apart. `"NonReg"` is now accepted consistently as taxable.
+
+- **Superficial-loss guardrail covers every account wrapper.**
+  `TransactionRecord.is_tax_sheltered` / `is_non_reg` classified account labels
+  from hand-written lists that omitted RRIF and the taxable aliases (`Taxable`,
+  `Unregistered`) accepted elsewhere in PySharpe, so a Non-Registered loss sale
+  paired with an identical-property purchase in an RRIF — or a sale labelled
+  with an alias — reported no violation. Classification now derives from
+  `AccountType` plus those documented aliases, and a test fails if a new account
+  type is left unclassified.
+
 - **Portfolio X-ray.** `portfolio_xray` reports what a holdings snapshot implies
   rather than what happened: identical exposure across accounts (using the same
   map that drives superficial-loss compliance), concentration and effective

@@ -25,9 +25,11 @@ from pysharpe.exceptions import (
     PySharpeError,
 )
 from pysharpe.optimization.tax_location import (
+    AccountType,
     AssetLocationEngine,
     AssetTaxCharacteristics,
     TaxProfile,
+    _classify_account,
 )
 
 from .allocator import (
@@ -1132,9 +1134,8 @@ def _determine_account_tax_adjustment(
     if not meta["is_us_domiciled"]:
         return 1.0
 
-    account_upper = account.upper().strip()
     # TFSA and FHSA have no treaty protection; US withholding tax applies
-    if account_upper in {"TFSA", "FHSA"}:
+    if _classify_account(account) in {AccountType.TFSA, AccountType.FHSA}:
         # 15% withholding on ~2% dividend yield = ~0.3% annual drag.
         # Scale it by 10x to make the location preference meaningful in scoring.
         tax_drag = 0.15 * 0.02 * 10  # = 0.03
