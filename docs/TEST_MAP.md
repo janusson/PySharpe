@@ -19,12 +19,18 @@ your change instead of the full suite every time.
 - `pysharpe.optimization.sharpe_optimizer`
 - `pysharpe.optimization.tax_location`
 
+## `test_allocation_invariants.py`
+- `pysharpe.execution.allocator` (room-cap conservation, invalid/ambiguous room
+  and account labels, minimum-order authority after spillover, deterministic
+  row ordering, `unallocated_cash` reconciliation)
+- `pysharpe.config` (`AllocationConfig` room normalisation)
+
 ## `test_brokerage.py`
 - `pysharpe.execution.brokerage`
 - `pysharpe.execution.rebalance`
 
 ## `test_execution_rebalance.py`
-- `pysharpe.execution.rebalance` (artefact loaders, holdings parsing, account tax adjustment, single/multi-account plan building, rendering, `main()` exit codes)
+- `pysharpe.execution.rebalance` (artefact loaders, holdings parsing, account tax adjustment, single/multi-account plan building, configured account-room propagation, `unallocated_cash` reporting, rendering, `main()` exit codes)
 - `pysharpe.execution.allocator` (via end-to-end contribution allocation)
 
 ## `test_execution_ledger.py`
@@ -100,6 +106,8 @@ your change instead of the full suite every time.
 - `pysharpe.cli`
 - `pysharpe.workflows`
 - `pysharpe.optimization.models`
+- Configured `account_room` and `unallocated_cash` rendering for `allocate` and
+  `rebalance`
 
 ## `test_disclaimers.py`
 - `pysharpe.disclaimers.EDUCATIONAL_USE_DISCLAIMER`
@@ -288,7 +296,7 @@ your change instead of the full suite every time.
 | `data_collector.py` | `pytest tests/test_data_collector.py` |
 | `examples/canadian_etf_research.py` | `pytest tests/test_canadian_etf_research_example.py` |
 | `exceptions.py` | `pytest tests/test_error_ux.py tests/test_optimization_base.py tests/test_covariance_shrinkage.py tests/test_black_litterman.py tests/test_optimization_hrp.py` |
-| `execution/allocator.py` | `pytest tests/test_2d_allocation.py tests/test_rebalance_demo_example.py` |
+| `execution/allocator.py` | `pytest tests/test_2d_allocation.py tests/test_allocation_invariants.py tests/test_rebalance_demo_example.py` |
 | `execution/brokerage.py` | `pytest tests/test_brokerage.py` |
 | `execution/cash_flow_rebalance.py` | `pytest tests/test_cash_flow_rebalance.py` |
 | `execution/ledger.py` | `pytest tests/test_execution_ledger.py` |

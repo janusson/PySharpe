@@ -101,6 +101,19 @@ def test_unknown_target_account_label_is_rejected_not_unlimited():
         allocate_contribution(df, 1000.0, config)
 
 
+def test_enum_account_labels_are_capped_by_room():
+    """An ``AccountType`` cell is a label, not a ``str(AccountType.X)`` string."""
+    df = pd.DataFrame([_row("A", AccountType.TFSA)])
+    room = {AccountType.TFSA: 100.0}
+    result = allocate_contribution(df, 1000.0, AllocationConfig(account_room=room))
+    registered = result.loc[
+        result["target_account"] == AccountType.TFSA, "recommended_allocation"
+    ]
+    assert registered.sum() == pytest.approx(100.0)
+    assert result.attrs["unallocated_cash"] == pytest.approx(0.0)
+    assert result["recommended_allocation"].sum() == pytest.approx(1000.0)
+
+
 def test_contribution_below_min_order_is_reported_unallocated():
     df = pd.DataFrame([_row("A", "TFSA"), _row("B", "RRSP")])
     config = AllocationConfig(

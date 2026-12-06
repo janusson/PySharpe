@@ -687,3 +687,204 @@ def test_rebalance_subcommand_missing_fx_returns_error(tmp_path, capsys):
     output = capsys.readouterr().out
     assert output.startswith("Error:")
     assert "USD" in output
+
+
+# ---------------------------------------------------------------------------
+# allocate / rebalance: configured contribution room and unallocated cash
+# ---------------------------------------------------------------------------
+
+
+def _write_room_config(path: Path, payload: dict[str, Any]) -> Path:
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
+
+
+def _allocate_rows(output: str) -> dict[tuple[str, str], float]:
+    """Map (ticker, target_account) -> recommended allocation from CLI output."""
+
+    header: list[str] | None = None
+    rows: dict[tuple[str, str], float] = {}
+    for line in output.splitlines():
+        tokens = line.split()
+        if not tokens:
+            continue
+        if tokens[0] == "ticker":
+            header = tokens
+            continue
+        if header is None or len(tokens) != len(header):
+            continue
+        if "target_account" not in header:
+            continue
+        record = dict(zip(header, tokens, strict=True))
+        try:
+            value = float(record["recommended_allocation"])
+        except ValueError:
+            continue
+        rows[(record["ticker"], record["target_account"])] = value
+    return rows
+
+
+def test_allocate_subcommand_honours_config_account_room(tmp_path, capsys):
+    portfolio = tmp_path / "state.csv"
+    portfolio.write_text(
+        "ticker,current_value,target_weight,target_account\n"
+        "A,1000,0.5,TFSA\n"
+        "B,1000,0.5,NON_REG\n",
+        encoding="utf-8",
+    )
+    config = _write_room_config(
+        tmp_path / "config.json", {"account_room": {"TFSA": 100.0}}
+    )
+
+    exit_code = cli.main(
+        [
+            "allocate",
+            "--portfolio",
+            str(portfolio),
+            "--amount",
+            "1000",
+            "--config",
+            str(config),
+        ]
+    )
+
+    assert exit_code == 0
+    output = capsys.readouterr().out
+    rows = _allocate_rows(output)
+    # $1,000 of equal needs: $100 fills the TFSA room exactly, $400 spills to
+    # NON_REG, and the untouched NON_REG row keeps its $500.
+    assert rows[("A", "TFSA")] == 100.0
+    assert rows[("A", "NON_REG")] == 400.0
+    assert rows[("B", "NON_REG")] == 500.0
+    assert sum(rows.values()) == 1000.0
+    assert "unallocated" not in output.lower()
+
+
+def test_allocate_subcommand_reports_unallocated_below_minimum(tmp_path, capsys):
+    portfolio = tmp_path / "state.csv"
+    portfolio.write_text(
+        "ticker,current_value,target_weight\nVFV.TO,1000,1.0\n",
+        encoding="utf-8",
+    )
+    config = _write_room_config(
+        tmp_path / "config.json",
+        {"allocation_weights": {"min_allocation_dollars": 10_000.0}},
+    )
+
+    exit_code = cli.main(
+        [
+            "allocate",
+            "--portfolio",
+            str(portfolio),
+            "--amount",
+            "50",
+            "--config",
+            str(config),
+        ]
+    )
+
+    assert exit_code == 0
+    output = capsys.readouterr().out
+    assert "Allocated: $0.00; unallocated: $50.00" in output
+    assert "$10,000.00 minimum allocation" in output
+
+
+def test_rebalance_subcommand_honours_config_account_room(tmp_path, capsys):
+    export_dir = tmp_path / "exports"
+    export_dir.mkdir(parents=True, exist_ok=True)
+    (export_dir / "demo_weights.txt").write_text(
+        "ticker,weight\nVFV.TO,1.0\n",
+        encoding="utf-8",
+    )
+    pd.DataFrame(
+        {
+            "Date": ["2024-01-01", "2024-01-02"],
+            "VFV.TO": [100.0, 100.0],
+        }
+    ).to_csv(export_dir / "demo_collated.csv", index=False)
+    holdings = tmp_path / "holdings.csv"
+    holdings.write_text(
+        "ticker,account,current_value\nVFV.TO,TFSA,3000\nVFV.TO,RRSP,1000\n",
+        encoding="utf-8",
+    )
+    config = _write_room_config(
+        tmp_path / "config.json", {"account_room": {"TFSA": 200.0}}
+    )
+
+    exit_code = cli.main(
+        [
+            "rebalance",
+            "--portfolio",
+            "demo",
+            "--holdings-csv",
+            str(holdings),
+            "--new-cash",
+            "1000",
+            "--export-dir",
+            str(export_dir),
+            "--config",
+            str(config),
+            "--allow-fractional",
+        ]
+    )
+
+    assert exit_code == 0
+    output = capsys.readouterr().out
+    # $1,000 splits 75/25 by value; the $750 TFSA share is capped at $200.
+    assert "\u2500\u2500 TFSA ($750.00) \u2500\u2500" in output
+    assert "Unallocated (room or minimum order): $550.00" in output
+    assert "Total unallocated: $550.00" in output
+    assert (
+        "Unallocated"
+        not in output.split("\u2500\u2500 RRSP")[1].split("\u2500\u2500")[0]
+    )
+
+
+def test_allocate_subcommand_rejects_invalid_account_room(tmp_path, capsys):
+    portfolio = tmp_path / "state.csv"
+    portfolio.write_text(
+        "ticker,current_value,target_weight,target_account\nA,1000,1.0,TFSA\n",
+        encoding="utf-8",
+    )
+    config = _write_room_config(
+        tmp_path / "config.json", {"account_room": {"TFS4": 100.0}}
+    )
+
+    exit_code = cli.main(
+        [
+            "allocate",
+            "--portfolio",
+            str(portfolio),
+            "--amount",
+            "1000",
+            "--config",
+            str(config),
+        ]
+    )
+
+    assert exit_code == 1
+    output = capsys.readouterr().out
+    assert output.startswith("Error: Failed to load config")
+
+
+def test_allocate_subcommand_rejects_missing_config(tmp_path, capsys):
+    portfolio = tmp_path / "state.csv"
+    portfolio.write_text(
+        "ticker,current_value,target_weight\nVFV.TO,1000,1.0\n",
+        encoding="utf-8",
+    )
+
+    exit_code = cli.main(
+        [
+            "allocate",
+            "--portfolio",
+            str(portfolio),
+            "--amount",
+            "1000",
+            "--config",
+            str(tmp_path / "missing.json"),
+        ]
+    )
+
+    assert exit_code == 1
+    assert "allocation config file not found" in capsys.readouterr().out

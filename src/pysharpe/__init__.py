@@ -179,6 +179,10 @@ _EXPORT_MAP: dict[str, tuple[str, str]] = {
         "AssetTaxCharacteristics",
     ),
     "TaxProfile": ("pysharpe.optimization.tax_location", "TaxProfile"),
+    "normalize_account": (
+        "pysharpe.optimization.tax_location",
+        "normalize_account",
+    ),
     "build_asset_characteristics": (
         "pysharpe.optimization.tax_location",
         "build_asset_characteristics",
@@ -198,6 +202,10 @@ _EXPORT_MAP: dict[str, tuple[str, str]] = {
     # Allocator
     "AllocationConfig": ("pysharpe.execution.allocator", "AllocationConfig"),
     "allocate_contribution": ("pysharpe.execution.allocator", "allocate_contribution"),
+    "normalize_contribution_room": (
+        "pysharpe.execution.allocator",
+        "normalize_contribution_room",
+    ),
     "score_opportunities": ("pysharpe.execution.allocator", "score_opportunities"),
     # Execution / cash-flow rebalancing
     "CashFlowRebalanceResult": (
@@ -519,6 +527,7 @@ if TYPE_CHECKING:  # pragma: no cover - import for static analysis only
     from pysharpe.execution.allocator import (  # noqa: F401
         AllocationConfig,
         allocate_contribution,
+        normalize_contribution_room,
         score_opportunities,
     )
     from pysharpe.execution.brokerage import (  # noqa: F401
@@ -597,6 +606,7 @@ if TYPE_CHECKING:  # pragma: no cover - import for static analysis only
         ReturnBasis,
         build_asset_characteristics,
         build_asset_characteristics_batch,
+        normalize_account,
     )
     from pysharpe.portfolio_optimization import (  # noqa: F401
         optimise_all_portfolios,

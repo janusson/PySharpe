@@ -3,8 +3,9 @@
 ## Quick-Start Commands
 
 ```bash
-# Install (recommended: uv — syncs project + dev group from uv.lock)
-uv sync
+# Install (recommended: uv — syncs project + the `dev` optional-dependency
+# extra, which is where pytest/ruff live; plain `uv sync` omits it)
+uv sync --locked --all-extras
 
 # Run all tests
 uv run pytest
@@ -30,7 +31,7 @@ All developer workflows are available via `make` (see `make help`):
 
 | Target | Action |
 | ------ | ------ |
-| `install` | `uv sync` (project + dev group from uv.lock) |
+| `install` | `uv sync --locked --all-extras` (project + every optional-dependency extra) |
 | `lint` | ruff check + ruff format --check |
 | `lint-fix` | ruff check --fix |
 | `format` | ruff format (in place) |

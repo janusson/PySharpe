@@ -21,7 +21,7 @@ from pysharpe.exceptions import DataValidationError
 from pysharpe.optimization.tax_location import (
     AssetLocationEngine,
     AssetTaxCharacteristics,
-    _normalize_account,
+    normalize_account,
 )
 
 if TYPE_CHECKING:
@@ -99,8 +99,8 @@ class AllocationConfig:
         # classifier.  Unknown labels, negative or non-finite amounts, and
         # labels that collide after normalisation are rejected rather than
         # silently dropped (a dropped label would mean unlimited room).
-        primary = _normalize_room(self.available_contribution_room)
-        legacy = _normalize_room(self.account_room)
+        primary = normalize_contribution_room(self.available_contribution_room)
+        legacy = normalize_contribution_room(self.account_room)
         if primary and legacy and primary != legacy:
             raise DataValidationError(
                 "available_contribution_room and account_room disagree; "
@@ -110,11 +110,19 @@ class AllocationConfig:
         object.__setattr__(self, "account_room", legacy or primary)
 
 
-def _normalize_room(raw: Mapping[Any, Any] | None) -> dict[AccountType, float]:
-    """Resolve a contribution-room mapping to ``{AccountType: dollars}``."""
+def normalize_contribution_room(
+    raw: Mapping[Any, Any] | None,
+) -> dict[AccountType, float]:
+    """Resolve a contribution-room mapping to ``{AccountType: dollars}``.
+
+    Shared by :class:`AllocationConfig` and the ``portfolio_config.json``
+    loaders so a configuration typo cannot become unlimited room: unknown
+    labels, non-numeric or negative/non-finite amounts, and labels that collide
+    after normalisation raise :class:`DataValidationError`.
+    """
     out: dict[AccountType, float] = {}
     for label, amount in (raw or {}).items():
-        acct = label if isinstance(label, AccountType) else _normalize_account(label)
+        acct = label if isinstance(label, AccountType) else normalize_account(label)
         try:
             value = float(amount)
         except (TypeError, ValueError) as exc:
@@ -348,7 +356,11 @@ def allocate_contribution(
     pd.DataFrame
         With columns ``raw_allocation``, ``recommended_allocation``,
         ``spillover_allocation``, ``spillover_account``, and
-        ``recalculated_score`` (when applicable).
+        ``recalculated_score`` (when applicable).  ``attrs`` carries
+        ``unallocated_cash``: the part of the contribution that stayed in
+        cash because no order met ``min_allocation_dollars``, so that
+        ``recommended_allocation.sum() + unallocated_cash ==
+        contribution_dollars``.
     """
     if config is None:
         config = AllocationConfig()
@@ -430,7 +442,11 @@ def _resolve_account(row: pd.Series) -> AccountType | None:
     raw = row.get("target_account")
     if raw is None or (isinstance(raw, float) and np.isnan(raw)):
         return None
-    return _normalize_account(str(raw))
+    # A column may carry enum members rather than strings; ``str(AccountType.X)``
+    # is ``"AccountType.X"``, which is not a label.
+    if isinstance(raw, AccountType):
+        return raw
+    return normalize_account(str(raw))
 
 
 def _deployable_needs(
@@ -444,8 +460,9 @@ def _deployable_needs(
     funded; the survivors are re-normalised so the whole contribution is
     deployed.  When no row clears the threshold the largest need receives the
     entire contribution if that single order meets the minimum; otherwise
-    nothing is funded and the cash is reported as unallocated.  Applying this before room caps keeps the cap
-    arithmetic authoritative.
+    nothing is funded and the cash is reported as unallocated.
+
+    Applying this before room caps keeps the cap arithmetic authoritative.
     """
     need = df["raw_allocation"].fillna(0.0).astype(float)
     kept = need.where(need >= config.min_allocation_dollars, 0.0)

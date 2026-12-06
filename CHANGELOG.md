@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **Configured contribution room reaches every workflow.** `account_room` in
+  `portfolio_config.json` (for example `{"TFSA": 7000}`) is read by both
+  `pysharpe allocate` and `pysharpe rebalance` through the allocator's strict
+  room normaliser, so a mistyped label or amount fails instead of silently
+  becoming unlimited room. `allocate` caps the registered-account rows and
+  spills the excess to `NON_REG`; `rebalance` caps each account's deployable
+  cash at the room remaining for its tax classification (accounts sharing a
+  classification share one budget) and reports the residual instead of
+  inventing a `NON_REG` destination inside the plan. Cash the plan cannot
+  deploy is reported: the CLI prints `Allocated: $X; unallocated: $Y`,
+  `rebalance` prints `Unallocated (room or minimum order)` per account and as a
+  total, and `RebalancePlan.unallocated_cash` / `account_unallocated_cash`
+  expose it to library callers.
+  `allocate_contribution(...).attrs["unallocated_cash"]` survives the
+  FX/rounding pass and the multi-account concat.
+
 - **Convergence of #148/#149/#150/#152.** Allocator rejects unknown account
   labels and invalid/ambiguous contribution room, keeps minimum orders
   authoritative after spillover, reports `unallocated_cash`, and breaks score
@@ -34,6 +50,17 @@
   with an alias — reported no violation. Classification now derives from
   `AccountType` plus those documented aliases, and a test fails if a new account
   type is left unclassified.
+
+- **Room and account validation in the allocator.** Contribution room is
+  normalised through the shared account classifier: unknown labels, negative or
+  non-finite amounts, and labels that collide after normalisation raise
+  `DataValidationError` instead of being silently dropped (a dropped label meant
+  unlimited room). An unrecognised row `target_account` now raises instead of
+  being routed as `NON_REG`. Sub-minimum orders keep the whole amount out of a
+  capped wrapper rather than creating a sub-minimum fragment, tied scores are
+  ordered by content so results do not depend on row order, and
+  `allocate_contribution(...).attrs["unallocated_cash"]` reports cash left
+  undeployed (a contribution below `min_allocation_dollars`).
 
 - **Portfolio X-ray.** `portfolio_xray` reports what a holdings snapshot implies
   rather than what happened: identical exposure across accounts (using the same
