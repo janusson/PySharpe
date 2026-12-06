@@ -5,8 +5,13 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import warnings
 from collections.abc import Iterable, Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from pysharpe.optimization.bayesian import BayesianOptimizer
 
 import pandas as pd
 
@@ -15,17 +20,25 @@ from pysharpe.analysis import load_category_map
 from pysharpe.config import ExecutionConfig, get_settings, load_execution_config
 from pysharpe.data import PortfolioRepository
 from pysharpe.disclaimers import EDUCATIONAL_USE_DISCLAIMER
-from pysharpe.exceptions import PySharpeError
+from pysharpe.exceptions import (
+    DataIngestionError,
+    DataValidationError,
+    PySharpeError,
+    format_actionable_error,
+)
 from pysharpe.execution.allocator import (
     AllocationConfig,
     allocate_contribution,
     score_opportunities,
 )
 from pysharpe.execution.rebalance import add_rebalance_arguments, run_rebalance_cli
-from pysharpe.optimization.bayesian import BayesianOptimizer
 from pysharpe.optimization.models import OptimisationResult
 from pysharpe.visualization import plot_dca_projection, simulate_dca
 from pysharpe.visualization import utils as viz_utils
+
+# Suppress third-party migration and convergence noise in CLI
+warnings.filterwarnings("ignore", module="arviz.*")
+warnings.filterwarnings("ignore", module="statsmodels.*")
 
 
 def _resolve(path: Path | str | None, default: Path) -> Path:
@@ -34,6 +47,15 @@ def _resolve(path: Path | str | None, default: Path) -> Path:
     if path is None:
         return default
     return Path(path).expanduser().resolve()
+
+
+def __getattr__(name: str) -> Any:
+    """Lazily load heavy optimization components on demand."""
+    if name == "BayesianOptimizer":
+        from pysharpe.optimization.bayesian import BayesianOptimizer
+
+        return BayesianOptimizer
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _load_execution_config_optional(args: argparse.Namespace) -> ExecutionConfig:
@@ -227,8 +249,8 @@ def _handle_optimise(args: argparse.Namespace) -> int:
                     print(f"Error plotting holdings history for '{name}': {exc}")
 
         return 0
-    except PySharpeError as exc:
-        print(f"Error: {exc}")
+    except (PySharpeError, ValueError, OSError) as exc:
+        print(format_actionable_error(exc))
         return 1
 
 
@@ -237,20 +259,33 @@ def _handle_allocate(args: argparse.Namespace) -> int:
 
     current_state_path = Path(args.portfolio).expanduser()
     if not current_state_path.exists():
-        print(f"Error: Could not find portfolio state file at {current_state_path}")
+        err = FileNotFoundError(
+            f"Could not find portfolio state file at {current_state_path}"
+        )
+        print(format_actionable_error(err))
         print("Please provide a CSV with columns: ticker, current_value, target_weight")
         return 1
 
     try:
         df = pd.read_csv(current_state_path)
     except Exception as exc:
-        print(f"Error reading portfolio state: {exc}")
+        print(
+            format_actionable_error(
+                DataIngestionError(f"Error reading portfolio state: {exc}")
+            )
+        )
         return 1
 
     required_cols = {"ticker", "current_value", "target_weight"}
     if not required_cols.issubset(df.columns):
-        missing = required_cols - set(df.columns)
-        print(f"Error: Missing required columns in {current_state_path}: {missing}")
+        missing = sorted(required_cols - set(df.columns))
+        print(
+            format_actionable_error(
+                DataValidationError(
+                    f"Missing required columns in {current_state_path}: {missing}"
+                )
+            )
+        )
         return 1
 
     config = None
@@ -352,10 +387,20 @@ def _handle_simulate_dca(args: argparse.Namespace) -> int:
 def _handle_plot(args: argparse.Namespace) -> int:
     path = Path(args.input).expanduser()
     if not path.exists():
-        print(f"Input file not found: {path}")
+        err = FileNotFoundError(f"Input file not found: {path}")
+        print(format_actionable_error(err))
         return 1
 
-    frame = pd.read_csv(path)
+    try:
+        frame = pd.read_csv(path)
+    except Exception as exc:
+        print(
+            format_actionable_error(
+                DataIngestionError(f"Error reading plot CSV: {exc}")
+            )
+        )
+        return 1
+
     if args.date_column and args.date_column in frame.columns:
         frame[args.date_column] = pd.to_datetime(
             frame[args.date_column], errors="coerce"
@@ -364,7 +409,11 @@ def _handle_plot(args: argparse.Namespace) -> int:
 
     columns = args.columns or frame.select_dtypes("number").columns.tolist()
     if not columns:
-        print("No numeric columns available to plot.")
+        print(
+            format_actionable_error(
+                DataValidationError("No numeric columns available to plot.")
+            )
+        )
         return 1
 
     if args.type == "heatmap":
@@ -423,6 +472,11 @@ def _build_parser() -> argparse.ArgumentParser:
         prog="pysharpe",
         description="Portfolio analytics helpers for optimisation and simulations.",
         epilog=EDUCATIONAL_USE_DISCLAIMER,
+    )
+    parser.add_argument(
+        "--debug",
+        action="store_true",
+        help="Print full Python stack trace on error instead of actionable summary.",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -652,8 +706,15 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         parser.print_help()
         return 1
-    except PySharpeError as exc:
-        print(f"Error: {exc}")
+    except (PySharpeError, ValueError, TypeError, OSError, KeyError) as exc:
+        if getattr(args, "debug", False):
+            raise
+        print(format_actionable_error(exc))
+        return 1
+    except Exception as exc:
+        if getattr(args, "debug", False):
+            raise
+        print(format_actionable_error(exc))
         return 1
 
 

@@ -1,7 +1,8 @@
 """Optimisation helpers."""
 
+from typing import TYPE_CHECKING, Any
+
 from .base import OptimizationResult, PortfolioOptimizer
-from .bayesian import BayesianOptimizer
 from .black_litterman import (
     blend_views,
     build_views_uncertainty,
@@ -26,6 +27,18 @@ from .tax_location import (
     build_asset_characteristics_batch,
 )
 from .weights import normalize_weights
+
+if TYPE_CHECKING:
+    from .bayesian import BayesianOptimizer
+
+
+def __getattr__(name: str) -> Any:
+    if name == "BayesianOptimizer":
+        from .bayesian import BayesianOptimizer
+
+        return BayesianOptimizer
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 __all__ = [
     "PortfolioWeights",
