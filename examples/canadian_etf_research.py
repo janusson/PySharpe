@@ -512,7 +512,13 @@ def run_independent_checks(
     assert abs(expected_vol - pysharpe_vol) < tolerance, "Volatility mismatch"
 
     # 3. Independent Sharpe Ratio Check
-    expected_sharpe = (expected_ann_ret - RISK_FREE_RATE) / expected_vol
+    # PySharpe's default is the arithmetic excess return convention (see
+    # `metrics.sharpe_ratio`): annualised mean excess return over annualised
+    # volatility -- not the geometric CAGR excess of the older formula.
+    expected_excess_return = (
+        np.mean(port_ret) - RISK_FREE_RATE / PERIODS_PER_YEAR
+    ) * PERIODS_PER_YEAR
+    expected_sharpe = expected_excess_return / expected_vol
     pysharpe_sharpe = float(
         metrics.sharpe_ratio(
             pd.Series(port_ret),

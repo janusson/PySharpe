@@ -60,20 +60,20 @@ Financial models frequently suffer from in-sample over-fitting. To demonstrate r
 
 | Portfolio | Ann. Return | Ann. Vol | Sharpe | Sortino | Max Drawdown | CAGR | HHI | Effective N | Diversification Ratio |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`US_LargeCap`** | 9.92% | 15.74% | 0.47 | 0.76 | -19.39% | 9.70% | 1.0000 | 1.00 | 1.00 |
-| **`Global_AllEquity`** | 10.49% | 13.23% | 0.60 | 0.93 | -14.35% | 10.72% | 0.3550 | 2.82 | 1.13 |
-| **`US_TechTilt`** | **10.98%** | 20.32% | 0.42 | 0.71 | **-20.75%** | 10.29% | 0.5200 | 1.92 | 1.03 |
-| **`Balanced_60_40`** | 8.65% | **8.02%** | **0.77** | **1.14** | **-8.64%** | 8.87% | 0.2904 | 3.44 | **1.38** |
-| **`Equal_Weight_1_over_N`** | 9.89% | 12.80% | 0.58 | 0.88 | -13.92% | 9.84% | 0.2000 | 5.00 | 1.23 |
+| **`US_LargeCap`** | 9.92% | 15.74% | 0.52 | 0.76 | -19.39% | 9.70% | 1.0000 | 1.00 | 1.00 |
+| **`Global_AllEquity`** | 10.49% | 13.23% | 0.63 | 0.93 | -14.35% | 10.72% | 0.3550 | 2.82 | 1.13 |
+| **`US_TechTilt`** | **10.98%** | 20.32% | 0.49 | 0.71 | **-20.75%** | 10.29% | 0.5200 | 1.92 | 1.03 |
+| **`Balanced_60_40`** | 8.65% | **8.02%** | **0.76** | **1.14** | **-8.64%** | 8.87% | 0.2904 | 3.44 | **1.38** |
+| **`Equal_Weight_1_over_N`** | 9.89% | 12.80% | 0.61 | 0.88 | -13.92% | 9.84% | 0.2000 | 5.00 | 1.23 |
 
 ### In-Sample Baseline Performance (2019 – 2021)
 
 | Portfolio | Ann. Return | Ann. Vol | Sharpe | Sortino | Max Drawdown | CAGR | HHI | Effective N | Diversification Ratio |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`US_LargeCap`** | 17.11% | 16.34% | 0.89 | 1.33 | -14.96% | 17.55% | 1.0000 | 1.00 | 1.00 |
-| **`Global_AllEquity`** | 14.54% | 13.57% | 0.89 | 1.32 | -11.73% | 14.94% | 0.3550 | 2.82 | 1.13 |
-| **`US_TechTilt`** | 13.42% | 17.65% | 0.62 | 0.97 | -16.72% | 13.73% | 0.5200 | 1.92 | 1.04 |
-| **`Balanced_60_40`** | 12.70% | 8.39% | 1.22 | 1.77 | -7.66% | 13.11% | 0.2904 | 3.44 | 1.34 |
+| **`US_LargeCap`** | 17.11% | 16.34% | 0.90 | 1.33 | -14.96% | 17.55% | 1.0000 | 1.00 | 1.00 |
+| **`Global_AllEquity`** | 14.54% | 13.57% | 0.88 | 1.32 | -11.73% | 14.94% | 0.3550 | 2.82 | 1.13 |
+| **`US_TechTilt`** | 13.42% | 17.65% | 0.66 | 0.97 | -16.72% | 13.73% | 0.5200 | 1.92 | 1.04 |
+| **`Balanced_60_40`** | 12.70% | 8.39% | 1.17 | 1.77 | -7.66% | 13.11% | 0.2904 | 3.44 | 1.34 |
 | **`Equal_Weight_1_over_N`** | 12.10% | 11.64% | 0.83 | 1.23 | -11.09% | 12.45% | 0.2000 | 5.00 | 1.24 |
 
 ---
@@ -85,14 +85,14 @@ A central trap in DIY investing is selecting asset allocations based purely on n
 The synthetic experiment highlights this danger:
 
 - **Highest Nominal Return:** `US_TechTilt` delivered the highest annualized return in the out-of-sample window (**10.98%** annualized, **10.29%** CAGR).
-- **Worst Risk Efficiency:** However, it suffered the **lowest Sharpe ratio (0.42)**, the **lowest Sortino ratio (0.71)**, and the **deepest maximum drawdown (-20.75%)**.
-- **Best Risk-Adjusted Allocation:** Conversely, `Balanced_60_40` delivered a more modest annualized return (**8.65%**), but achieved the **highest Sharpe ratio (0.77)**, the **highest Sortino ratio (1.14)**, and cut drawdown risk by more than half (**-8.64%** vs. -20.75%).
+- **Worst Risk Efficiency:** However, it suffered the **lowest Sharpe ratio (0.49)**, the **lowest Sortino ratio (0.71)**, and the **deepest maximum drawdown (-20.75%)**.
+- **Best Risk-Adjusted Allocation:** Conversely, `Balanced_60_40` delivered a more modest annualized return (**8.65%**), but achieved the **highest Sharpe ratio (0.76)**, the **highest Sortino ratio (1.14)**, and cut drawdown risk by more than half (**-8.64%** vs. -20.75%).
 
 ### 2. Benefits of Geographic Diversification
 Comparing `Global_AllEquity` (VEQT/XEQT style) to single-country `US_LargeCap` (VFV style):
 - Volatility decreased from **15.74% to 13.23%** (a 2.51% volatility reduction).
 - Maximum drawdown improved from **-19.39% to -14.35%** (a 5.04% downside cushion).
-- Out-of-sample Sharpe ratio rose from **0.47 to 0.60**.
+- Out-of-sample Sharpe ratio rose from **0.52 to 0.63**.
 
 ### 3. Portfolio Concentration & Effective Number of Bets
 Using the Herfindahl-Hirschman Index ($HHI = \sum w_i^2$) and Inverse Concentration ($N_{\text{eff}} = 1 / HHI$):
@@ -117,11 +117,11 @@ PySharpe's `HistoricalBacktester` simulates quarterly rebalancing starting with 
 
 ```text
 Rebalancing Backtest (Quarterly Execution with Fees & Slippage):
-  • US_LargeCap            | Terminal: CAD $120,040.94 | Net Return: 20.04% | Rebalances: 8
-  • Global_AllEquity       | Terminal: CAD $122,354.28 | Net Return: 22.35% | Rebalances: 8
-  • US_TechTilt            | Terminal: CAD $121,316.07 | Net Return: 21.32% | Rebalances: 8
-  • Balanced_60_40         | Terminal: CAD $118,101.66 | Net Return: 18.10% | Rebalances: 8
-  • Equal_Weight_1_over_N  | Terminal: CAD $120,354.81 | Net Return: 20.35% | Rebalances: 8
+  • US_LargeCap            | Terminal: CAD $120,040.94 | Net Return: 20.04% | Rebalances: 7
+  • Global_AllEquity       | Terminal: CAD $122,438.27 | Net Return: 22.44% | Rebalances: 7
+  • US_TechTilt            | Terminal: CAD $121,529.73 | Net Return: 21.53% | Rebalances: 7
+  • Balanced_60_40         | Terminal: CAD $118,193.96 | Net Return: 18.19% | Rebalances: 7
+  • Equal_Weight_1_over_N  | Terminal: CAD $120,693.15 | Net Return: 20.69% | Rebalances: 7
 ```
 
 All transaction fees reduce cash and investable capital realistically; no capital is created or destroyed.

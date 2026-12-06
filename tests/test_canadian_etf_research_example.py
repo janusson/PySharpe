@@ -163,7 +163,11 @@ def test_rebalancing_backtest_quarterly(deterministic_prices: pd.DataFrame) -> N
 
     assert len(backtest_df) == len(PORTFOLIO_WEIGHTS)
     for _, row in backtest_df.iterrows():
-        assert row["Rebalance Events"] == 8
+        # Quarterly rebalancing over two years triggers on the first observed
+        # close after each of the seven quarter boundaries that follow the
+        # starting allocation (Q2 2022 through Q4 2023), per the causal
+        # calendar-trigger rule in `analysis.backtest_engine`.
+        assert row["Rebalance Events"] == 7
         assert row["Terminal Value (CAD)"] > 100_000.0  # Positive net capital growth
         assert 0.15 < row["Net Total Return"] < 0.30
 
