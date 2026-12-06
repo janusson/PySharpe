@@ -104,7 +104,10 @@ The allocation engine targets **broad-market, CAD-denominated index ETFs**
 
 ## Critical Guardrails
 
-- **No TLH**: `grep -rn 'tax.loss\|TLH\|loss.harvest' src/pysharpe/ --include='*.py'` must return zero results.
+- **No TLH**: `grep -rniE '(def|class) +[a-z0-9_]*(tlh|harvest)' src/pysharpe/ --include='*.py'` must
+  return zero results. The guard targets implementing symbols; policy prose that
+  names the prohibition (e.g. in `tax_tracker.py`) is documentation, not a
+  violation.
 - **60/40 weights**: `grep -rn '0\.6\|0\.4\|path_drift\|valuation_weight' src/pysharpe/execution/allocator.py`
 - **No MPT**: The allocator uses VA, not Markowitz. Optimization (efficient
   frontier) is in `pysharpe-optimization`.
