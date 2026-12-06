@@ -91,6 +91,7 @@ and commissions using only execution-date prices.
 | [Gotchas](GOTCHAS.md) | Known failure patterns and guardrails |
 | [Temporal Leakage Audit](temporal_leakage.md) | Point-in-time contract, evidence, and unresolved limitations |
 | [Benchmarks](benchmarks.md) | Canadian ETF baselines |
+| [Canadian ETF Research](canadian_etf_research.md) | Reproducible portfolio-comparison research example |
 | [Proxy Mapping](proxies.md) | Ticker proxy resolution and FX adjustment |
 | [API Reference](api.md) | Auto-generated API documentation |
 
