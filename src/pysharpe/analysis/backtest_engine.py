@@ -276,13 +276,8 @@ class HistoricalBacktester:
                 self.rebalance_freq, self.rebalance_freq
             )
             # Detect a crossed period using only the current and prior dates.
-            if isinstance(dates, pd.DatetimeIndex):
-                period_idx = dates.to_period(period_freq)  # type: ignore[union-attr]
-            else:
-                dates_dt = pd.DatetimeIndex(dates)
-                period_idx = dates_dt.to_period(period_freq)
-            if n_days > 1:
-                calendar_triggers[1:] = period_idx[1:] != period_idx[:-1]
+            period_idx = pd.DatetimeIndex(dates).to_period(period_freq)
+            calendar_triggers[1:] = period_idx[1:] != period_idx[:-1]
 
         # Simulation State
         current_shares = np.zeros(n_assets)
