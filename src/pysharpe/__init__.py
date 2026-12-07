@@ -292,6 +292,12 @@ _EXPORT_MAP: dict[str, tuple[str, str]] = {
         "pysharpe.analysis.portfolio_overlap",
         "analyze_portfolio_overlap",
     ),
+    "ThesisDefinition": ("pysharpe.analysis.thesis", "ThesisDefinition"),
+    "ThesisEvaluation": ("pysharpe.analysis.thesis", "ThesisEvaluation"),
+    "ThesisLegMetrics": ("pysharpe.analysis.thesis", "ThesisLegMetrics"),
+    "ThesisComparison": ("pysharpe.analysis.thesis", "ThesisComparison"),
+    "ThesisSample": ("pysharpe.analysis.thesis", "ThesisSample"),
+    "evaluate_thesis": ("pysharpe.analysis.thesis", "evaluate_thesis"),
     "run_cross_asset_momentum": (
         "pysharpe.analysis.tactical_momentum",
         "run_cross_asset_momentum",
@@ -483,6 +489,14 @@ if TYPE_CHECKING:  # pragma: no cover - import for static analysis only
         WalkForwardResearchResult,
         run_walk_forward_momentum,
         run_walk_forward_strategy,
+    )
+    from pysharpe.analysis.thesis import (  # noqa: F401
+        ThesisComparison,
+        ThesisDefinition,
+        ThesisEvaluation,
+        ThesisLegMetrics,
+        ThesisSample,
+        evaluate_thesis,
     )
     from pysharpe.analysis.xray import (  # noqa: F401
         XrayFlag,
