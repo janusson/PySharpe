@@ -24,6 +24,8 @@ Regenerate with `make build_docs`.
 
 ::: pysharpe.analysis.tactical_walk_forward
 
+::: pysharpe.analysis.thesis
+
 ::: pysharpe.analysis.time_series
 
 ::: pysharpe.analysis.visualization

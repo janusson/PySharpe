@@ -27,6 +27,14 @@ from .tactical_momentum import (
     run_walk_forward_momentum,
     run_walk_forward_strategy,
 )
+from .thesis import (
+    ThesisComparison,
+    ThesisDefinition,
+    ThesisEvaluation,
+    ThesisLegMetrics,
+    ThesisSample,
+    evaluate_thesis,
+)
 from .time_series import GARCHVolatilityForecaster, VARModeler, check_stationarity
 
 __all__ = [
@@ -40,6 +48,12 @@ __all__ = [
     "compare_two_funds",
     "PortfolioOverlapResult",
     "analyze_portfolio_overlap",
+    "ThesisComparison",
+    "ThesisDefinition",
+    "ThesisEvaluation",
+    "ThesisLegMetrics",
+    "ThesisSample",
+    "evaluate_thesis",
     "MarketDataProvenance",
     "MomentumConfig",
     "MomentumResearchResult",

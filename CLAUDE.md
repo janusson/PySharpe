@@ -108,6 +108,7 @@ src/pysharpe/
 │   ├── tactical_momentum.py # Provenance-checked momentum, trend, and breakout research
 │   ├── tactical_walk_forward.py # Fixed-configuration OOS evaluation
 │   ├── portfolio_overlap.py # Explicit-constituent portfolio overlap analysis
+│   ├── thesis.py            # Falsifiable thesis vs benchmark evaluation
 │   ├── scoring.py           # Strategy scoring utilities
 │   └── visualization.py     # Backtest result visualization
 ├── validation/
@@ -174,6 +175,15 @@ src/pysharpe/
   caller-supplied portfolio weights and constituent fractions. Missing fund
   look-through and constituent residuals remain unknown; the pure function
   does not load or modify saved portfolio records.
+- **Portfolio theses** (`analysis/thesis.py`): a `ThesisDefinition` states a
+  dated hypothesis about a caller-supplied ETF basket against a named
+  benchmark; `evaluate_thesis` aligns one price panel by listwise deletion
+  (never filling), builds both legs through the same return/CAGR/volatility/
+  drawdown/Sharpe/Sortino chain, and decides a three-valued verdict from a
+  Newey-West t statistic on the annualised active return rather than from a
+  point estimate. Weights must sum to 1.0 and are never renormalised. The
+  module has no store and no CLI: persistence waits on the portfolio store
+  (issue #79) and only dictionary/JSON contracts are provided.
 - **PyMC test isolation**: tests that need the sampler use
   `pytest.MonkeyPatch` on `pm.sample` / `pytensor.function` — never a real
   MCMC run — so CI passes even when FAST_COMPILE is broken.

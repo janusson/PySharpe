@@ -179,6 +179,17 @@ your change instead of the full suite every time.
 - `pysharpe.analysis.comparison`
 - `pysharpe.metrics`
 
+## `test_analysis_thesis.py`
+- `pysharpe.analysis.thesis` (definition validation, weights summing to 1.0,
+  listwise alignment across declared series only, explicit failure on a missing
+  benchmark, hand-calculated metrics, three-valued verdicts, prefix invariance,
+  deterministic serialization)
+- `pysharpe.analysis.tactical_momentum` (`MarketDataProvenance` as the thesis
+  provenance record)
+- `pysharpe.metrics` (return, CAGR, volatility, drawdown, Sharpe, Sortino, and
+  tracking-error primitives consumed by the evaluator)
+- Public lazy export registration (`pysharpe` top level)
+
 ## `test_cash_flow_rebalance.py`
 - `pysharpe.execution.cash_flow_rebalance` (multi-account contribution routing, taxable-sale guardrails)
 
@@ -280,6 +291,7 @@ your change instead of the full suite every time.
 | `analysis/backtest_engine.py` | `pytest tests/test_analysis_backtest_engine.py tests/test_analysis_transaction_costs.py` |
 | `analysis/categorization.py` | `pytest tests/test_categorization.py` |
 | `analysis/comparison.py` | `pytest tests/test_analysis_comparison.py` |
+| `analysis/thesis.py` | `pytest tests/test_analysis_thesis.py tests/test_package_api.py` |
 | `analysis/xray.py` | `pytest tests/test_analysis_xray.py` |
 | `analysis/time_series.py` | `pytest tests/test_analysis_time_series.py` |
 | `analysis/tactical_momentum.py` | `pytest tests/test_tactical_momentum.py` |
