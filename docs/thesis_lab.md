@@ -3,7 +3,8 @@
 A *thesis* is a dated, falsifiable statement about a user-supplied ETF basket
 relative to a named benchmark. `pysharpe.analysis.thesis` validates the
 definition, aligns one price panel, evaluates both legs through a single
-estimator chain, and returns a verdict that the definition declared in advance.
+estimator chain, and reports a test outcome that the definition declared in
+advance together with the standing of the evidence behind it.
 
 The feature answers five questions and stops there:
 
@@ -14,7 +15,8 @@ The feature answers five questions and stops there:
 4. Is the difference large relative to uncertainty? (`t_statistic`, `p_value`,
    `critical_value`, `annualized_tracking_error`)
 5. Does the evidence support, fail to support, or fail to resolve the
-   hypothesis? (`ThesisEvaluation.verdict`)
+   hypothesis? (`statistical_result` and `evidence_context`, summarised by the
+   derived `verdict`)
 
 Those answers are never converted into advice. The module is pure: it fetches
 nothing, persists nothing, and recommends nothing.
@@ -83,8 +85,9 @@ Immutable frozen records, in the style of `PortfolioOverlapResult`:
   `basket_provenance`, `benchmark_provenance`, `benchmark_rationale`,
   `expected_direction`, `confidence_level`, `min_observations`, `start`, `end`,
   `status`, `notes`.
-- `ThesisEvaluation` — the definition, `verdict`, `basket`, `benchmark`,
-  `comparison`, `sample`, `warnings`, `assumptions`, `unknowns`.
+- `ThesisEvaluation` — the definition, `statistical_result`, `evidence_context`,
+  the derived `verdict` label, `basket`, `benchmark`, `comparison`, `sample`,
+  `warnings`, `assumptions`, `unknowns`.
 - `ThesisLegMetrics` — `observations`, `cagr`, `annualized_volatility`,
   `maximum_drawdown`, `sharpe_ratio`, `sortino_ratio`,
   `largest_position_weight`, `effective_holdings`.
@@ -96,9 +99,8 @@ Immutable frozen records, in the style of `PortfolioOverlapResult`:
 
 Two statuses are deliberately separate. `ThesisDefinition.status`
 (`draft`/`tested`/`unsupported`/`rejected`) is the researcher's own lifecycle
-declaration. `ThesisEvaluation.verdict`
-(`supported`/`unsupported`/`insufficient_evidence`) is computed from the declared
-test. A verdict is never read off `status`, and `status` never influences it.
+declaration. It is never read to decide an evaluation outcome, and never
+influenced by one.
 
 `None` in `ThesisLegMetrics` means *unknown*, never zero. The benchmark's
 `largest_position_weight` and `effective_holdings` are `None` because no
@@ -135,6 +137,7 @@ thesis = ThesisDefinition(
 )
 
 evaluation = evaluate_thesis(thesis, prices)  # prices: DataFrame of levels
+print(evaluation.statistical_result, evaluation.evidence_context)
 print(evaluation.verdict, evaluation.comparison.t_statistic)
 payload = evaluation.to_dict()  # versioned, JSON-compatible
 serialized = evaluation.to_json()
@@ -162,40 +165,88 @@ definition contract. They are a serialization boundary, not a store.
    path, so return basis, frequency, currency, and compounding match.
 6. **Annualisation.** One `periods_per_year` and one `risk_free_rate` serve both
    legs. CAGR uses the same `365.25`-day year as `metrics.cagr`.
-7. **Definitions with unknown returns are rejected.** Weights must sum to 1.0
-   within `WEIGHT_TOLERANCE`; a shortfall is not renormalised and not treated as
-   a cash leg, because cash has no supplied return.
-8. **Costs.** No transaction, FX, withholding-tax, or MER adjustment is applied.
+7. **Definitions with unknown returns are rejected.** Every declared weight must
+   be greater than zero and at most one, and the weights must sum to 1.0 within
+   `WEIGHT_TOLERANCE`. A shortfall is not renormalised and not treated as a cash
+   leg, because cash has no supplied return.
+8. **Zero-weight constituents are rejected.** A 0% row has no economic effect but
+   would still demand a price column, shrink the listwise-aligned sample, and so
+   be able to flip a result. Rejecting it during definition validation keeps the
+   declaration honest: every constituent is a funded position and every declared
+   series is one the hypothesis actually tests.
+9. **Costs.** No transaction, FX, withholding-tax, or MER adjustment is applied.
    Both legs are used as supplied; the declared `price_basis` metadata says what
    that basis is. Every unmodelable quantity is listed in `unknowns`.
 
-## Uncertainty and verdict policy
+## Uncertainty and statistical policy
 
 The tested quantity is `annualized_active_return`: the arithmetic annualised
 mean of the periodic active return series (basket minus benchmark). It is
 deliberately not a geometric difference, which would mix bases with the Sharpe
-numerator; the geometric view is visible as the two legs' CAGR.
+numerator; the geometric view is visible as the two legs' CAGR. Annualisation
+is a display transformation only — the statistic is computed on periodic
+moments and is therefore invariant to `periods_per_year`.
 
-The standard error of that mean is Newey-West with the usual
-`floor(4 (n/100)**(2/9))` bandwidth, so autocorrelated daily active returns do
-not manufacture significance. The statistic is compared against the normal
-critical value at the declared confidence level, because the Newey-West error is
-itself asymptotic. Critical values: one-sided for `outperform` and
-`underperform`, two-sided for `diverge`.
+### Newey-West conventions, stated rather than assumed
 
-| Condition | Verdict |
+| Choice | Value |
 | --- | --- |
-| Aligned observations below `min_observations` | `insufficient_evidence` |
-| Active returns have no dispersion, so the statistic does not exist | `insufficient_evidence` |
-| Statistic clears the threshold in the predicted direction | `supported` |
-| Statistic clears the threshold against the predicted direction | `unsupported` |
-| Anything else | `insufficient_evidence` |
+| Autocovariance | `gamma_k = sum(e[t] e[t-k]) / (n - 1)`, the same divisor at every lag, so `gamma_0` is the unbiased sample variance |
+| Kernel | Bartlett, `w_k = 1 - k / (L + 1)` |
+| Bandwidth | `L = min(n - 1, ceil(4 (n / 100) ** (2 / 9)))`, the Newey-West (1994) automatic rule |
+| Standard error | `sqrt(lrv / n)` |
+| Finite-sample correction | none |
+| Reference value | `p_value` and `critical_value` use the standard normal distribution |
 
-A positive point estimate with a wide interval therefore stays
-`insufficient_evidence`. Under `expected_direction="diverge"` the verdict is
-`supported` or `insufficient_evidence` only: refuting "the basket differs"
-would require an equivalence test, which is out of scope and documented here
-rather than approximated.
+These are choices, not the only defensible ones. The bandwidth is the
+Newey-West (1994) rule at `ceil`, the same rule `statsmodels` uses; the divisor
+is `n - 1` at every lag, which makes the estimate reproduce `statsmodels`'
+`cov_hac` exactly at the same bandwidth (`1/n` would differ by a factor
+`sqrt(n / (n - 1))`). The normal reference is an asymptotic approximation: no
+finite-sample `t` correction is applied, and small samples are flagged through
+`min_observations` instead.
+
+Critical values are one-sided for `outperform` and `underperform`, two-sided for
+`diverge`.
+
+### Multiple theses are not corrected for
+
+Searching many theses for one that clears 95% inflates the false-positive rate,
+and this module does not adjust for it. That risk is exported in `unknowns` as
+`multiple_comparisons_not_adjusted`; `validation/metrics.py` owns trial
+accounting (DSR) for strategy trials and is deliberately not applied to a single
+thesis claim.
+
+## Statistical result and evidence context
+
+The test outcome and the standing of the evidence are reported separately.
+Neither is complete alone, and presentation layers must show both.
+
+| Field | Values | Meaning |
+| --- | --- | --- |
+| `statistical_result` | `positive`, `negative`, `inconclusive` | The declared test cleared its threshold in the predicted direction, against it, or neither |
+| `evidence_context` | `prospective`, `retrospective` | `prospective` when the first price observation used is on or after `definition.as_of`; otherwise `retrospective` |
+| `verdict` | derived label | The two fields combined for display |
+
+| `statistical_result` | `evidence_context` | `verdict` |
+| --- | --- | --- |
+| `positive` | `prospective` | `supported` |
+| `positive` | `retrospective` | `retrospective_support` |
+| `negative` | `prospective` | `unsupported` |
+| `negative` | `retrospective` | `retrospective_contradiction` |
+| `inconclusive` | either | `insufficient_evidence` |
+
+A hypothesis formulated with knowledge of the data it is tested on has not been
+confirmed, and the contract never says it has: a retrospective positive result
+is `retrospective_support`, not `supported`. The rule is calendar-based and
+conservative — if any price observation used predates `as_of`, the whole
+result is retrospective.
+
+`inconclusive` also covers the case where aligned observations fall below
+`min_observations` and the case where active returns have no dispersion. Under
+`expected_direction="diverge"` a `positive` result is a two-sided rejection; a
+non-rejection stays `inconclusive` rather than claiming equivalence, which would
+need a formal equivalence test.
 
 ## Failure modes
 
@@ -205,17 +256,17 @@ Rejected with `DataValidationError` and an actionable `suggestion`:
   unsorted, or timezone-aware price panels
 - a missing benchmark column, or a missing constituent column
 - a window that leaves fewer than three aligned observations
-- weights that are negative, non-finite, duplicated, blank, boolean, or do not
-  sum to 1.0
+- weights that are zero, negative, non-finite, duplicated, blank, boolean, or do
+  not sum to 1.0
 - provenance whose currency differs from `base_currency`, a non-finite
   risk-free rate, or a non-positive frequency
 
 Reported instead of raised:
 
-- `short_history`, `excluded_observations`, `window_predates_thesis` (the
-  hypothesis was stated after the window began), `zero_dispersion`, and
+- `short_history`, `excluded_observations`, `zero_dispersion`, and
   `undefined_statistic: <name>` for a Sharpe, Sortino, or correlation that the
   data cannot support
+- `evidence_context="retrospective"` when any tested price predates `as_of`
 
 ## Persistence strategy
 
@@ -250,8 +301,11 @@ The intended thin command, once the store exists:
 pysharpe thesis evaluate --thesis theses/ex-canada.json --prices data/exports/cad_prices.csv
 ```
 
-It would print `verdict`, the two legs, `comparison`, and `warnings` from
-`ThesisEvaluation.to_dict()` without recomputing anything.
+It would print `statistical_result`, `evidence_context`, `verdict`, the two
+legs, `comparison`, and `warnings` from `ThesisEvaluation.to_dict()` without
+recomputing anything. A command that prints only `verdict` would be rejected in
+review: the two axes are the contractual fields and the label only summarises
+them.
 
 ## Dependencies and sequencing
 
@@ -268,8 +322,9 @@ It would print `verdict`, the two legs, `comparison`, and `warnings` from
 
 **Slice 1 (this change).** Definition and result records, deterministic
 validation, a pure evaluation over a supplied price panel, benchmark comparison
-on existing metric primitives, a three-valued verdict, a versioned JSON contract,
-and focused tests. No CLI, no UI, no store.
+on existing metric primitives, a two-axis outcome (statistical result plus
+evidence context) with a derived label, a versioned JSON contract, and focused
+tests. No CLI, no UI, no store.
 
 **Slice 2 (recommended next).** Once #79 lands, persist definitions through the
 portfolio store and add `pysharpe thesis evaluate` as a thin reader of the same

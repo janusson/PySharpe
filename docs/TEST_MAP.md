@@ -180,10 +180,11 @@ your change instead of the full suite every time.
 - `pysharpe.metrics`
 
 ## `test_analysis_thesis.py`
-- `pysharpe.analysis.thesis` (definition validation, weights summing to 1.0,
-  listwise alignment across declared series only, explicit failure on a missing
-  benchmark, hand-calculated metrics, three-valued verdicts, prefix invariance,
-  deterministic serialization)
+- `pysharpe.analysis.thesis` (definition validation, weights each above zero
+  summing to 1.0, listwise alignment across declared series only, explicit
+  failure on a missing benchmark, hand-calculated metrics and Newey-West
+  conventions, statistical result plus evidence context, retrospective labelling,
+  prefix invariance, deterministic serialization)
 - `pysharpe.analysis.tactical_momentum` (`MarketDataProvenance` as the thesis
   provenance record)
 - `pysharpe.metrics` (return, CAGR, volatility, drawdown, Sharpe, Sortino, and

@@ -179,11 +179,14 @@ src/pysharpe/
   dated hypothesis about a caller-supplied ETF basket against a named
   benchmark; `evaluate_thesis` aligns one price panel by listwise deletion
   (never filling), builds both legs through the same return/CAGR/volatility/
-  drawdown/Sharpe/Sortino chain, and decides a three-valued verdict from a
-  Newey-West t statistic on the annualised active return rather than from a
-  point estimate. Weights must sum to 1.0 and are never renormalised. The
-  module has no store and no CLI: persistence waits on the portfolio store
-  (issue #79) and only dictionary/JSON contracts are provided.
+  drawdown/Sharpe/Sortino chain, and reports a statistical result
+  (`positive`/`negative`/`inconclusive`) beside an evidence context
+  (`prospective`/`retrospective`) from a Newey-West t statistic on the
+  annualised active return. A retrospective positive result is labelled
+  `retrospective_support`, never `supported`. Weights must each exceed zero and
+  sum to 1.0; they are never renormalised. The module has no store and no CLI:
+  persistence waits on the portfolio store (issue #79) and only dictionary/JSON
+  contracts are provided.
 - **PyMC test isolation**: tests that need the sampler use
   `pytest.MonkeyPatch` on `pm.sample` / `pytensor.function` — never a real
   MCMC run — so CI passes even when FAST_COMPILE is broken.

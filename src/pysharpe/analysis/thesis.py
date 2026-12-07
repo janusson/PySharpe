@@ -3,9 +3,19 @@
 A *thesis* states a dated research hypothesis about a caller-supplied ETF
 basket relative to a named benchmark. This module validates the definition,
 aligns the supplied price history once, and evaluates both legs through the
-same estimator chain. The verdict is decided by a significance test that the
+same estimator chain. The outcome is decided by a significance test that the
 definition declares in advance, so a positive point estimate alone never counts
 as support.
+
+Two axes are reported separately and must be shown together:
+
+* ``statistical_result`` — ``positive``, ``negative``, or ``inconclusive`` from
+the declared test.
+* ``evidence_context`` — ``prospective`` when the first price observation used
+is on or after the thesis ``as_of`` date, otherwise ``retrospective``. A
+retrospective result cannot confirm a hypothesis that was formulated with
+knowledge of the data it is tested on, so ``verdict`` qualifies it explicitly
+(``retrospective_support``) instead of reporting plain ``supported``.
 
 The module is pure: it fetches nothing, persists nothing, and recommends
 nothing. Callers supply a price panel and receive a frozen record with a
@@ -22,9 +32,9 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import date, datetime
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 import numpy as np
 import pandas as pd
@@ -54,12 +64,22 @@ WEIGHT_TOLERANCE = 1e-9
 #: a plausible-looking statistic.
 _MIN_ALIGNED_OBSERVATIONS = 3
 
-THESIS_STATUSES: tuple[str, ...] = ("draft", "tested", "unsupported", "rejected")
-EXPECTED_DIRECTIONS: tuple[str, ...] = ("outperform", "underperform", "diverge")
-
 ThesisStatus = Literal["draft", "tested", "unsupported", "rejected"]
 ExpectedDirection = Literal["outperform", "underperform", "diverge"]
-ThesisVerdict = Literal["supported", "unsupported", "insufficient_evidence"]
+StatisticalResult = Literal["positive", "negative", "inconclusive"]
+EvidenceContext = Literal["prospective", "retrospective"]
+ThesisVerdict = Literal[
+    "supported",
+    "retrospective_support",
+    "unsupported",
+    "retrospective_contradiction",
+    "insufficient_evidence",
+]
+
+#: Runtime copies of the literal members above, used for validation messages and
+#: kept in step with the types by deriving them rather than restating them.
+THESIS_STATUSES: tuple[str, ...] = get_args(ThesisStatus)
+EXPECTED_DIRECTIONS: tuple[str, ...] = get_args(ExpectedDirection)
 
 #: Assumptions stated in every result so a reader can see what the comparison
 #: holds constant across both legs.
@@ -76,6 +96,7 @@ _ASSUMPTIONS: tuple[str, ...] = (
 _UNKNOWNS: tuple[str, ...] = (
     "benchmark_constituent_concentration",
     "fund_expense_differential",
+    "multiple_comparisons_not_adjusted",
     "transaction_and_fx_costs",
     "withholding_tax_and_account_location",
 )
@@ -101,9 +122,11 @@ class ThesisDefinition:
         benchmark_ticker (str): Benchmark identifier compared against the basket.
         constituents (tuple[tuple[str, float], ...]): Declared ``(ticker, weight)``
             pairs in declaration order. Weights are decimal fractions that must
-            sum to 1.0 within :data:`WEIGHT_TOLERANCE`.
+            each be greater than zero and must sum to 1.0 within
+            :data:`WEIGHT_TOLERANCE`.
         base_currency (str): Currency in which both legs are expressed.
-        as_of (date): Date the hypothesis was stated.
+        as_of (date): Date the hypothesis was stated. Every evaluated price must
+            postdate it for the result to count as prospective evidence.
         basket_provenance (MarketDataProvenance): Source, vintage, currency, and
             price basis of the basket price history.
         benchmark_provenance (MarketDataProvenance): Provenance of the benchmark
@@ -111,14 +134,15 @@ class ThesisDefinition:
         benchmark_rationale (str): Why this benchmark answers the hypothesis.
         expected_direction (ExpectedDirection): Declared outcome direction.
         confidence_level (float): One- or two-sided confidence level in (0.5, 1).
-        min_observations (int): Aligned observations required for a verdict.
+        min_observations (int): Aligned observations required before the test can
+            return anything other than ``inconclusive``.
         start (date | None): Optional inclusive evaluation window start.
         end (date | None): Optional inclusive evaluation window end.
         status (ThesisStatus): Lifecycle status maintained by the researcher.
         notes (str | None): Optional free-text notes.
 
     The lifecycle ``status`` is the researcher's declaration and is never read
-    to decide a verdict; verdicts come from :func:`evaluate_thesis` alone.
+    to decide an outcome; outcomes come from :func:`evaluate_thesis` alone.
 
     Example:
         >>> from datetime import date
@@ -360,16 +384,7 @@ class ThesisLegMetrics:
     def to_dict(self) -> dict[str, Any]:
         """Return the JSON-compatible leg contract."""
 
-        return {
-            "observations": self.observations,
-            "cagr": _finite(self.cagr),
-            "annualized_volatility": _finite(self.annualized_volatility),
-            "maximum_drawdown": _finite(self.maximum_drawdown),
-            "sharpe_ratio": _finite(self.sharpe_ratio),
-            "sortino_ratio": _finite(self.sortino_ratio),
-            "largest_position_weight": _finite(self.largest_position_weight),
-            "effective_holdings": _finite(self.effective_holdings),
-        }
+        return _json_safe(asdict(self))
 
 
 @dataclass(frozen=True)
@@ -394,13 +409,7 @@ class ThesisSample:
     def to_dict(self) -> dict[str, Any]:
         """Return the JSON-compatible sample contract."""
 
-        return {
-            "first_observation": self.first_observation.isoformat(),
-            "last_observation": self.last_observation.isoformat(),
-            "aligned_observations": self.aligned_observations,
-            "excluded_observations": self.excluded_observations,
-            "years": _finite(self.years),
-        }
+        return _json_safe(asdict(self))
 
 
 @dataclass(frozen=True)
@@ -419,10 +428,12 @@ class ThesisComparison:
             Newey-West standard error; ``None`` when dispersion is zero.
         p_value (float | None): One- or two-sided p value matching the declared
             direction.
-        critical_value (float): Asymptotic critical value at the declared
-            confidence level.
+        critical_value (float): Critical value at the declared confidence level.
+            It comes from the standard normal distribution, an asymptotic
+            approximation to the finite-sample distribution of the HAC
+            statistic.
         alpha (float): ``1 - confidence_level``.
-        test_metric (str): Metric the verdict was decided on.
+        test_metric (str): Metric the outcome was decided on.
         expected_direction (ExpectedDirection): Declared direction.
     """
 
@@ -439,31 +450,31 @@ class ThesisComparison:
     def to_dict(self) -> dict[str, Any]:
         """Return the JSON-compatible comparison contract."""
 
-        return {
-            "annualized_active_return": _finite(self.annualized_active_return),
-            "annualized_tracking_error": _finite(self.annualized_tracking_error),
-            "return_correlation": _finite(self.return_correlation),
-            "t_statistic": _finite(self.t_statistic),
-            "p_value": _finite(self.p_value),
-            "critical_value": _finite(self.critical_value),
-            "alpha": _finite(self.alpha),
-            "test_metric": self.test_metric,
-            "expected_direction": self.expected_direction,
-        }
+        return _json_safe(asdict(self))
 
 
 @dataclass(frozen=True)
 class ThesisEvaluation:
     """Frozen evaluation record for one thesis against one price panel.
 
+    ``statistical_result`` and ``evidence_context`` are the authoritative
+    fields and must be presented together. ``verdict`` is a derived label that
+    spells both out, so a retrospective result can never read as prospective
+    confirmation.
+
     Attributes:
         definition (ThesisDefinition): The evaluated definition.
-        verdict (ThesisVerdict): ``supported``, ``unsupported``, or
-            ``insufficient_evidence``.
+        statistical_result (StatisticalResult): ``positive`` when the declared
+            test cleared its threshold in the predicted direction, ``negative``
+            when it cleared the threshold against it, ``inconclusive``
+            otherwise.
+        evidence_context (EvidenceContext): ``prospective`` when the first price
+            observation used is on or after ``definition.as_of``, otherwise
+            ``retrospective``.
         basket (ThesisLegMetrics): Basket-leg metrics.
         benchmark (ThesisLegMetrics): Benchmark-leg metrics.
         comparison (ThesisComparison): Difference, uncertainty, and the test
-            that decided the verdict.
+            that decided the outcome.
         sample (ThesisSample): Aligned observation window.
         warnings (tuple[str, ...]): ``"<code>: <detail>"`` entries in a fixed
             order. An empty tuple means none applied.
@@ -472,7 +483,8 @@ class ThesisEvaluation:
     """
 
     definition: ThesisDefinition
-    verdict: ThesisVerdict
+    statistical_result: StatisticalResult
+    evidence_context: EvidenceContext
     basket: ThesisLegMetrics
     benchmark: ThesisLegMetrics
     comparison: ThesisComparison
@@ -481,6 +493,29 @@ class ThesisEvaluation:
     assumptions: tuple[str, ...]
     unknowns: tuple[str, ...]
 
+    def __post_init__(self) -> None:
+        if self.statistical_result not in get_args(StatisticalResult):
+            raise DataValidationError(
+                f"statistical_result must be one of {get_args(StatisticalResult)}; "
+                f"got {self.statistical_result!r}"
+            )
+        if self.evidence_context not in get_args(EvidenceContext):
+            raise DataValidationError(
+                f"evidence_context must be one of {get_args(EvidenceContext)}; "
+                f"got {self.evidence_context!r}"
+            )
+
+    @property
+    def verdict(self) -> ThesisVerdict:
+        """Return the presentation label derived from both evidence axes.
+
+        A retrospective positive result is reported as ``retrospective_support``
+        rather than ``supported``. For ``expected_direction="diverge"`` an
+        inconclusive result also covers a two-sided non-rejection.
+        """
+
+        return _verdict_label(self.statistical_result, self.evidence_context)
+
     def to_dict(self) -> dict[str, Any]:
         """Return the versioned, JSON-compatible evaluation contract."""
 
@@ -488,6 +523,8 @@ class ThesisEvaluation:
             "schema_version": SCHEMA_VERSION,
             "analysis": "thesis_evaluation",
             "thesis": self.definition.to_dict(),
+            "statistical_result": self.statistical_result,
+            "evidence_context": self.evidence_context,
             "verdict": self.verdict,
             "basket": self.basket.to_dict(),
             "benchmark": self.benchmark.to_dict(),
@@ -525,6 +562,11 @@ def evaluate_thesis(
     Observations are intersected by listwise deletion across the declared
     constituents and the benchmark only. Missing values are never filled, so a
     truncated panel reproduces the same evaluation for the same window.
+
+    The result reports ``statistical_result`` (the test outcome) and
+    ``evidence_context`` (whether the tested prices postdate the thesis
+    ``as_of`` date) separately; a retrospective positive result is labelled
+    ``retrospective_support``, never plain ``supported``.
 
     Args:
         definition (ThesisDefinition): Validated thesis definition.
@@ -675,7 +717,7 @@ def evaluate_thesis(
         else _p_value(t_statistic, definition.expected_direction)
     )
 
-    verdict = _decide_verdict(
+    statistical_result = _decide_statistical_result(
         definition=definition,
         observations=len(aligned),
         t_statistic=t_statistic,
@@ -683,13 +725,9 @@ def evaluate_thesis(
     )
 
     first_observation = aligned.index[0].date()
-    if first_observation < definition.as_of:
-        warnings.append(
-            "window_predates_thesis: the first evaluated observation "
-            f"({first_observation.isoformat()}) precedes the thesis as-of date "
-            f"({definition.as_of.isoformat()}), so the hypothesis was stated "
-            "with knowledge of part of the evaluated window"
-        )
+    evidence_context: EvidenceContext = (
+        "retrospective" if first_observation < definition.as_of else "prospective"
+    )
     if excluded:
         warnings.append(
             "excluded_observations: "
@@ -700,7 +738,8 @@ def evaluate_thesis(
     years = (aligned.index[-1] - aligned.index[0]).days / 365.25
     return ThesisEvaluation(
         definition=definition,
-        verdict=verdict,
+        statistical_result=statistical_result,
+        evidence_context=evidence_context,
         basket=basket,
         benchmark=benchmark,
         comparison=ThesisComparison(
@@ -727,36 +766,42 @@ def evaluate_thesis(
     )
 
 
-def _coerce_date(value: Any, label: str) -> date:
-    if isinstance(value, datetime):
-        return value.date()
-    if isinstance(value, date):
-        return value
-    raise DataValidationError(
-        f"{label} must be a date; got {value!r}",
-        suggestion="use a datetime.date (or ISO-8601 text when parsing a contract)",
-    )
+def _coerce_date(value: Any, label: str, *, allow_text: bool = False) -> date:
+    """Return a ``date`` from a date, a datetime, or contract ISO-8601 text.
 
+    The record itself requires real dates (``allow_text=False``); only the
+    serialization boundary accepts ISO-8601 text.
+    """
 
-def _parse_date(value: Any, label: str) -> date:
-    if isinstance(value, str) and value.strip():
+    if allow_text and isinstance(value, str) and value.strip():
         try:
             return date.fromisoformat(value)
         except ValueError as exc:
             raise DataValidationError(
                 f"{label} must be an ISO-8601 date; got {value!r}"
             ) from exc
-    if isinstance(value, date) and not isinstance(value, datetime):
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
         return value
+    hint = "ISO-8601 text when parsing a contract" if allow_text else "datetime.date"
     raise DataValidationError(
-        f"{label} must be an ISO-8601 date; got {value!r}",
-        suggestion="serialize dates with date.isoformat()",
+        f"{label} must be a date; got {value!r}",
+        suggestion=f"use a {hint}",
     )
+
+
+def _parse_date(value: Any, label: str) -> date:
+    """Parse an ISO-8601 date from a serialized contract."""
+
+    return _coerce_date(value, label, allow_text=True)
 
 
 def _payload_text(
     payload: Mapping[str, Any], key: str, label: str | None = None
 ) -> str:
+    """Return a required non-empty string field from a serialized contract."""
+
     value = payload.get(key)
     if not isinstance(value, str) or not value.strip():
         raise DataValidationError(
@@ -816,10 +861,15 @@ def _validated_constituents(
                 f"weight for {ticker!r} must be a decimal fraction; got {raw_weight!r}"
             )
         weight = float(raw_weight)
-        if not math.isfinite(weight) or weight < 0.0 or weight > 1.0:
+        if not math.isfinite(weight) or weight <= 0.0 or weight > 1.0:
             raise DataValidationError(
-                f"weight for {ticker!r} must be a finite fraction in [0, 1]; "
-                f"got {raw_weight!r}"
+                f"weight for {ticker!r} must be a finite fraction greater than "
+                f"zero and at most one; got {raw_weight!r}",
+                suggestion=(
+                    "drop the constituent or give it a positive weight; a "
+                    "zero-weight row would still demand a price column and "
+                    "still shrink the aligned sample"
+                ),
             )
         seen.add(ticker)
         pairs.append((ticker, weight))
@@ -876,15 +926,29 @@ def _provenance_from_dict(value: Any, label: str) -> MarketDataProvenance:
         ) from exc
 
 
-def _finite(value: float | None) -> float | None:
-    if value is None:
+def _json_safe(value: Any) -> Any:
+    """Convert a record to standard JSON values.
+
+    Follows the project convention in ``analysis/tactical_momentum.py``: dates
+    become ISO-8601 text and non-finite floats become ``null``, because an
+    undefined statistic is unknown, not infinite.
+    """
+
+    if isinstance(value, Mapping):
+        return {str(key): _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item) for item in value]
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, (pd.Timestamp, np.datetime64)):
+        return pd.Timestamp(value).isoformat()
+    if isinstance(value, np.generic):
+        return _json_safe(value.item())
+    if isinstance(value, float) and not math.isfinite(value):
         return None
-    if not math.isfinite(float(value)):
-        raise DataValidationError(
-            f"non-finite value {value!r} cannot be serialized",
-            suggestion="report the statistic as unknown rather than infinite",
-        )
-    return float(value)
+    return value
 
 
 def _validate_price_panel(prices: pd.DataFrame) -> pd.DataFrame:
@@ -1044,27 +1108,43 @@ def _leg_metrics(
 
 
 def _active_return_t_statistic(active: np.ndarray) -> float | None:
-    """Return the t statistic of the mean active return.
+    """Return the t statistic of the mean periodic active return.
 
-    The standard error is Newey-West with the usual ``floor(4 (n/100)**(2/9))``
-    bandwidth so autocorrelated daily active returns do not manufacture
-    significance. ``None`` means the series has no dispersion and the statistic
-    does not exist.
+    Conventions, chosen once and used consistently:
+
+    * Autocovariances are ``gamma_k = sum(e[t] e[t-k]) / (n - 1)``, with the
+      same ``n - 1`` divisor at every lag, so ``gamma_0`` is the unbiased sample
+      variance and the estimator reproduces ``statsmodels``' ``cov_hac`` at the
+      same bandwidth.
+    * The kernel is Bartlett, ``w_k = 1 - k / (L + 1)``.
+    * The bandwidth is the Newey-West (1994) automatic rule
+      ``L = min(n - 1, ceil(4 (n / 100) ** (2 / 9)))``. It is a convention, not
+      an inference: other rules give different standard errors.
+    * ``se(mean) = sqrt(lrv / n)`` with no finite-sample degrees-of-freedom
+      correction, which keeps the estimator internally consistent with the
+      normal critical value used downstream.
+
+    The statistic uses periodic moments only, so it is invariant to the
+    annualisation frequency; ``annualized_active_return`` is a display
+    transformation of the same mean.
+
+    ``None`` means the series has no dispersion (or the HAC variance estimate is
+    not positive) and the statistic does not exist. It is never forced to zero.
     """
 
     size = active.size
     if size < 2:
         return None
     centred = active - active.mean()
-    lags = min(size - 1, int(np.floor(4.0 * (size / 100.0) ** (2.0 / 9.0))))
-    variance = float(centred @ centred) / size
+    lags = min(size - 1, int(np.ceil(4.0 * (size / 100.0) ** (2.0 / 9.0))))
+    variance = float(centred @ centred) / (size - 1)
     for lag in range(1, lags + 1):
         weight = 1.0 - lag / (lags + 1.0)
-        covariance = float(centred[lag:] @ centred[:-lag]) / size
+        covariance = float(centred[lag:] @ centred[:-lag]) / (size - 1)
         variance += 2.0 * weight * covariance
     if variance <= 0.0:
         return None
-    standard_error = math.sqrt(variance) / math.sqrt(size)
+    standard_error = math.sqrt(variance / size)
     if not math.isfinite(standard_error) or standard_error <= 0.0:
         return None
     return float(active.mean() / standard_error)
@@ -1084,39 +1164,56 @@ def _p_value(t_statistic: float, direction: ExpectedDirection) -> float:
     return float(norm.cdf(t_statistic))
 
 
-def _decide_verdict(
+def _decide_statistical_result(
     *,
     definition: ThesisDefinition,
     observations: int,
     t_statistic: float | None,
     critical_value: float,
-) -> ThesisVerdict:
-    """Decide the verdict from the declared test, never from a point estimate.
+) -> StatisticalResult:
+    """Return the test outcome, never a claim about prospective support.
 
-    A hypothesis is supported only when the observed difference clears the
-    declared confidence level in the predicted direction. The opposite verdict
-    requires the opposite direction to clear the same threshold, so a positive
-    point estimate with wide uncertainty stays ``insufficient_evidence``.
+    A result is ``positive`` only when the observed difference clears the
+    declared confidence level in the predicted direction. ``negative`` requires
+    the opposite direction to clear the same threshold, so a positive point
+    estimate with wide uncertainty stays ``inconclusive``. Whether the outcome
+    can support the hypothesis prospectively is decided separately, from the
+    evidence context.
     """
 
     if t_statistic is None:
-        return "insufficient_evidence"
+        return "inconclusive"
     if observations < definition.min_observations:
-        return "insufficient_evidence"
+        return "inconclusive"
     if definition.expected_direction == "diverge":
-        return (
-            "supported"
-            if abs(t_statistic) >= critical_value
-            else ("insufficient_evidence")
-        )
+        return "positive" if abs(t_statistic) >= critical_value else "inconclusive"
     oriented = (
         t_statistic if definition.expected_direction == "outperform" else (-t_statistic)
     )
     if oriented >= critical_value:
-        return "supported"
+        return "positive"
     if -oriented >= critical_value:
-        return "unsupported"
-    return "insufficient_evidence"
+        return "negative"
+    return "inconclusive"
+
+
+def _verdict_label(
+    statistical_result: StatisticalResult, evidence_context: EvidenceContext
+) -> ThesisVerdict:
+    """Combine both axes into one presentation label.
+
+    Presentation layers must show ``statistical_result`` and
+    ``evidence_context`` together; this label exists so that a consumer which
+    displays only one field still cannot present retrospective fitting as
+    prospective confirmation.
+    """
+
+    if statistical_result == "inconclusive":
+        return "insufficient_evidence"
+    positive = statistical_result == "positive"
+    if evidence_context == "retrospective":
+        return "retrospective_support" if positive else "retrospective_contradiction"
+    return "supported" if positive else "unsupported"
 
 
 __all__ = [

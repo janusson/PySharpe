@@ -112,6 +112,8 @@ def test_valid_definition_exposes_declared_weights() -> None:
         (("A", 0.6), ("C", 0.6)),  # sums to 1.2
         (),  # empty
         (("A", -0.5), ("C", 1.5)),  # negative and out of range
+        (("A", 0.0), ("C", 1.0)),  # zero weight
+        (("A", -0.0), ("C", 1.0)),  # negative zero weight
         (("A", float("nan")), ("C", 1.0)),  # non-finite
         (("A", float("inf")), ("C", 0.0)),
         (("A", 0.5), ("A", 0.5)),  # duplicate ticker
@@ -125,9 +127,33 @@ def test_invalid_constituents_are_rejected(constituents: object) -> None:
         _definition(constituents=constituents)
 
 
-def test_zero_weight_constituent_is_accepted() -> None:
-    definition = _definition(constituents=(("A", 1.0), ("C", 0.0)))
-    assert definition.weights == {"A": 1.0, "C": 0.0}
+def test_zero_weight_constituent_is_rejected_with_an_actionable_message() -> None:
+    with pytest.raises(DataValidationError) as excinfo:
+        _definition(constituents=(("A", 1.0), ("C", 0.0)))
+
+    assert "greater than zero" in excinfo.value.message
+    assert "'C'" in excinfo.value.message
+    assert "aligned sample" in (excinfo.value.suggestion or "")
+
+
+def test_zero_weight_row_cannot_block_or_alter_an_evaluation() -> None:
+    """A 0% constituent is rejected, so it can never act as a data dependency.
+
+    Regression: accepting zero-weight rows made an economically irrelevant
+    holding require a price column and shrink the listwise-aligned sample,
+    which could flip a verdict.
+    """
+
+    panel = _seeded_panel(observations=300)
+    # The panel holds no history for the 0% ticker at all.
+    with pytest.raises(DataValidationError) as excinfo:
+        evaluate_thesis(_definition(constituents=(("A", 1.0), ("C", 0.0))), panel)
+    assert "weight for 'C'" in excinfo.value.message
+
+    baseline = evaluate_thesis(_definition(), panel)
+    assert baseline.sample.aligned_observations == 300
+    assert baseline.sample.excluded_observations == 0
+    assert baseline.basket.observations == 299
 
 
 def test_shortfall_error_names_the_actual_total() -> None:
@@ -312,9 +338,30 @@ def test_hand_calculated_metrics_match_exact_expectations() -> None:
     )
     # Covariance -0.001953125 over standard deviations 0.3125 and 0.03125.
     assert comparison.return_correlation == pytest.approx(-0.2)
-    # Newey-West bandwidth 1: variance = gamma0 + gamma1 = 0.02362060546875.
-    assert comparison.t_statistic == pytest.approx(
-        0.078125 / np.sqrt(0.02362060546875 / 4)
+    # Newey-West, bandwidth L = 2 for n = 4 (Newey-West 1994 rule), Bartlett
+    # weights 2/3 and 1/3, 1/(n-1) normalisation at every lag:
+    #   gamma0 = 0.1025390625, gamma1 = -0.071044921875,
+    #   gamma2 = 0.02197265625
+    #   lrv    = g0 + (4/3) g1 + (2/3) g2 = 0.0224609375
+    assert comparison.t_statistic == pytest.approx(0.078125 / np.sqrt(0.0224609375 / 4))
+
+
+def test_t_statistic_is_invariant_to_the_annualisation_frequency() -> None:
+    panel = _hand_panel()
+    monthly = evaluate_thesis(
+        _definition(min_observations=3), panel, periods_per_year=12
+    )
+    daily = evaluate_thesis(
+        _definition(min_observations=3), panel, periods_per_year=252
+    )
+
+    # The test uses periodic moments only; annualisation is a display factor.
+    assert daily.comparison.t_statistic == pytest.approx(monthly.comparison.t_statistic)
+    assert daily.comparison.annualized_active_return == pytest.approx(
+        monthly.comparison.annualized_active_return * 21.0
+    )
+    assert daily.comparison.critical_value == pytest.approx(
+        monthly.comparison.critical_value
     )
 
 
@@ -334,22 +381,25 @@ def test_concentration_uses_declared_weights_and_leaves_benchmark_unknown() -> N
 
 
 # ---------------------------------------------------------------------------
-# Verdicts
+# Statistical result and evidence context
 # ---------------------------------------------------------------------------
 
 
-def test_insufficient_sample_yields_insufficient_evidence() -> None:
+def test_insufficient_sample_yields_an_inconclusive_result() -> None:
     evaluation = evaluate_thesis(_definition(), _seeded_panel(observations=120))
 
+    assert evaluation.statistical_result == "inconclusive"
     assert evaluation.verdict == "insufficient_evidence"
     assert any(w.startswith("short_history") for w in evaluation.warnings)
 
 
-def test_strong_outperformance_supports_the_hypothesis() -> None:
+def test_strong_outperformance_supports_a_prospective_hypothesis() -> None:
     evaluation = evaluate_thesis(_definition(), _seeded_panel())
 
     assert evaluation.comparison.t_statistic is not None
     assert evaluation.comparison.t_statistic > evaluation.comparison.critical_value
+    assert evaluation.statistical_result == "positive"
+    assert evaluation.evidence_context == "prospective"
     assert evaluation.verdict == "supported"
 
 
@@ -357,6 +407,7 @@ def test_strong_underperformance_contradicts_an_outperformance_claim() -> None:
     evaluation = evaluate_thesis(_definition(), _seeded_panel(active_mean=-0.0009))
 
     assert evaluation.comparison.annualized_active_return < 0.0
+    assert evaluation.statistical_result == "negative"
     assert evaluation.verdict == "unsupported"
 
 
@@ -366,6 +417,7 @@ def test_underperformance_hypothesis_can_be_supported() -> None:
         _seeded_panel(active_mean=-0.0009),
     )
 
+    assert evaluation.statistical_result == "positive"
     assert evaluation.verdict == "supported"
 
 
@@ -377,10 +429,12 @@ def test_diverge_direction_uses_a_two_sided_test() -> None:
         _definition(expected_direction="diverge"), _seeded_panel(active_mean=0.0)
     )
 
+    assert supported.statistical_result == "positive"
     assert supported.verdict == "supported"
     assert supported.comparison.critical_value > (
         evaluate_thesis(_definition(), _seeded_panel()).comparison.critical_value
     )
+    assert unresolved.statistical_result == "inconclusive"
     assert unresolved.verdict == "insufficient_evidence"
 
 
@@ -399,6 +453,7 @@ def test_identical_basket_and_benchmark_produces_a_null_comparison() -> None:
         assert evaluation.comparison.annualized_tracking_error == pytest.approx(0.0)
         assert evaluation.comparison.return_correlation == pytest.approx(1.0)
         assert evaluation.comparison.t_statistic is None
+        assert evaluation.statistical_result == "inconclusive"
         assert evaluation.verdict == "insufficient_evidence"
         assert any(w.startswith("zero_dispersion") for w in evaluation.warnings)
         assert evaluation.basket.cagr == pytest.approx(evaluation.benchmark.cagr)
@@ -414,11 +469,19 @@ def test_undefined_risk_statistics_stay_unknown() -> None:
     assert evaluation.basket.sharpe_ratio is None
     assert evaluation.basket.sortino_ratio is None
     assert evaluation.comparison.return_correlation is None
+    assert evaluation.statistical_result == "inconclusive"
     assert evaluation.verdict == "insufficient_evidence"
     assert any(
         w.startswith("undefined_statistic: basket Sharpe ratio")
         for w in evaluation.warnings
     )
+
+
+def test_multiple_testing_risk_is_declared_unknown() -> None:
+    evaluation = evaluate_thesis(_definition(), _seeded_panel())
+
+    assert "multiple_comparisons_not_adjusted" in evaluation.unknowns
+    assert "multiple_comparisons_not_adjusted" in evaluation.to_dict()["unknowns"]
 
 
 @pytest.mark.parametrize(
@@ -431,12 +494,68 @@ def test_invalid_evaluation_arguments_are_rejected(field: str, value: object) ->
         evaluate_thesis(_definition(), _seeded_panel(), **kwargs)  # type: ignore[arg-type]
 
 
-def test_retrospective_window_is_flagged_not_silently_accepted() -> None:
+# ---------------------------------------------------------------------------
+# Evidence context
+# ---------------------------------------------------------------------------
+
+
+def test_prospective_window_when_every_test_price_postdates_the_thesis() -> None:
+    panel = _seeded_panel(observations=300)
+    evaluation = evaluate_thesis(_definition(as_of=panel.index[0].date()), panel)
+
+    assert evaluation.sample.first_observation == panel.index[0].date()
+    assert evaluation.evidence_context == "prospective"
+    assert evaluation.statistical_result == "positive"
+    assert evaluation.verdict == "supported"
+
+
+def test_fully_retrospective_window_cannot_be_reported_as_plain_support() -> None:
     panel = _seeded_panel(observations=300)
     evaluation = evaluate_thesis(_definition(as_of=panel.index[-1].date()), panel)
 
     assert evaluation.sample.first_observation < panel.index[-1].date()
-    assert any(w.startswith("window_predates_thesis") for w in evaluation.warnings)
+    assert evaluation.evidence_context == "retrospective"
+    # The quantitative outcome is retained, but the label is qualified.
+    assert evaluation.statistical_result == "positive"
+    assert evaluation.verdict == "retrospective_support"
+    assert evaluation.to_dict()["verdict"] != "supported"
+
+
+def test_retrospective_negative_result_is_also_qualified() -> None:
+    evaluation = evaluate_thesis(
+        _definition(as_of=date(2024, 1, 1)),
+        _seeded_panel(active_mean=-0.0009),
+    )
+
+    assert evaluation.evidence_context == "retrospective"
+    assert evaluation.statistical_result == "negative"
+    assert evaluation.verdict == "retrospective_contradiction"
+
+
+def test_window_crossing_the_as_of_date_is_retrospective() -> None:
+    panel = _seeded_panel(observations=300)
+    # Thesis stated inside the evaluated window: part of the data predates it.
+    evaluation = evaluate_thesis(_definition(as_of=panel.index[150].date()), panel)
+
+    assert evaluation.sample.first_observation < panel.index[150].date()
+    assert evaluation.sample.last_observation > panel.index[150].date()
+    assert evaluation.evidence_context == "retrospective"
+    assert evaluation.verdict == "retrospective_support"
+
+
+def test_evidence_context_serializes_deterministically() -> None:
+    panel = _seeded_panel(observations=300)
+    definition = _definition(as_of=panel.index[-1].date())
+
+    first = evaluate_thesis(definition, panel)
+    second = evaluate_thesis(definition, panel)
+    payload = first.to_dict()
+
+    assert payload["evidence_context"] == "retrospective"
+    assert payload["statistical_result"] == "positive"
+    assert payload["verdict"] == "retrospective_support"
+    assert payload["thesis"]["as_of"] == panel.index[-1].date().isoformat()
+    assert first.to_json() == second.to_json()
 
 
 # ---------------------------------------------------------------------------
@@ -474,11 +593,46 @@ def test_evaluation_contract_serializes_without_non_finite_values() -> None:
     payload = evaluate_thesis(_definition(), _seeded_panel(observations=300)).to_dict()
 
     assert payload["analysis"] == "thesis_evaluation"
-    assert payload["verdict"] in {"supported", "unsupported", "insufficient_evidence"}
+    assert payload["statistical_result"] in {
+        "positive",
+        "negative",
+        "inconclusive",
+    }
+    assert payload["evidence_context"] in {"prospective", "retrospective"}
+    assert payload["verdict"] in {
+        "supported",
+        "retrospective_support",
+        "unsupported",
+        "retrospective_contradiction",
+        "insufficient_evidence",
+    }
     assert payload["sample"]["aligned_observations"] == 300
     assert payload["unknowns"]
     assert "no_transaction_costs_applied" in payload["assumptions"]
     assert payload["thesis"]["constituents"] == [{"ticker": "A", "weight": 1.0}]
+
+
+def test_evaluation_record_rejects_unknown_evidence_axes() -> None:
+    evaluation = evaluate_thesis(_definition(), _seeded_panel(observations=300))
+
+    fields = {
+        "definition": evaluation.definition,
+        "basket": evaluation.basket,
+        "benchmark": evaluation.benchmark,
+        "comparison": evaluation.comparison,
+        "sample": evaluation.sample,
+        "warnings": evaluation.warnings,
+        "assumptions": evaluation.assumptions,
+        "unknowns": evaluation.unknowns,
+    }
+    with pytest.raises(DataValidationError, match="statistical_result"):
+        ThesisEvaluation(
+            statistical_result="significant", evidence_context="prospective", **fields
+        )  # type: ignore[arg-type]
+    with pytest.raises(DataValidationError, match="evidence_context"):
+        ThesisEvaluation(
+            statistical_result="positive", evidence_context="hindsight", **fields
+        )  # type: ignore[arg-type]
 
 
 def test_definition_contract_rejects_malformed_payloads() -> None:
