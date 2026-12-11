@@ -37,7 +37,7 @@ dependencies = [
     "statsmodels>=0.15.0",
     "arch>=6.0",
     "duckdb>=2.0.1",
-    "matplotlib>=3.9",
+    "matplotlib>=3.11.2",
     "seaborn>=0.13",
     "streamlit>=1.67.0",
     "tzdata>=2026.2",
@@ -45,7 +45,7 @@ dependencies = [
 
 [project.optional-dependencies]
 cli = [
-    "matplotlib>=3.9",
+    "matplotlib>=3.11.2",
 ]
 gui = [
     "streamlit>=1.67.0",
